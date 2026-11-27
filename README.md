@@ -52,7 +52,17 @@ python3 tools/capture_gui.py
 # Windows: 双击 run_capture_gui.bat，或打包后的 MG4-Capture-GUI.exe
 ```
 
-界面布局与参考版 WanNengDns 一致：顶部三组配置区（主动抓包 / 离线解密 / 万能 DNS 代理与证书），下方会话列表 + 请求响应详情分栏（抓包会话 / 解密流水 / DNS 查询 / 域名统计 / 运行日志五个标签页），底部状态栏显示会话数、DNS 查询数与运行状态。GUI 只是外壳，调用的仍是上面两个脚本。
+界面按参考程序 WanNengDns.exe 的控件清单逐项复刻（标题栏、分组框、字段名、默认值、状态栏口径都对齐）：
+
+- **顶部**：标题 `万能 DNS + 万能代理` + 副标题 + 三个状态灯（抓包 / 解密 / 代理）
+- **配置区两组**：
+  - `DNS 服务器` —— 监听地址 `0.0.0.0`、端口 `53`、目标 IPv4 `192.168.137.1`、目标 IPv6（留空 = AAAA 返回 NODATA）、TTL `60`、输出目录，☑ 同时监听 TCP、☑ 写入日志文件
+  - `代理 / 证书` —— 代理监听、代理端口 `80,443`、证书模式（自动签发（推荐）/ 指定证书 / 16 张弱证书链 / 不解密（纯隧道））、上游 DNS `223.5.5.5,114.114.114.114`、证书文件、私钥文件、弱证书链下拉 + 生成弱证书、SAN 域名，☑ 允许弱 TLS 1.0/1.1（证书降级）、☐ 强制 TLS1.2、捕获 `64` KB/条，并实时显示客户端代理地址
+- **操作行**：▶ 启动 DNS / 代理、根证书、导出会话、导出域名 | ▶ 抓包、规则…、打开输出 | pcap…、解密 pcap
+- **主体**：左侧会话列表四个标签页（抓包会话 / 解密流水 / DNS 查询 / 域名统计），右侧详情三个标签页（请求 / 响应 / 返回内容 / DNS 统计明细），下方深色日志区
+- **状态栏**：`查询 N | 唯一域名 N | 会话 N | TLS 流 N | 解密 N`，右侧刷新 / 复制日志 / 关于，`作者 90apt.com · 版本 1.0.0`
+
+GUI 只是外壳，底层仍是 `capture_proxy.py`、`pcap_decrypt.py`、`universal.py`、`certs/sign_leaf.py`。
 
 第三组配置区补齐了参考版全部能力：DNS 万能解析、代理监听与端口（界面实时显示客户端代理地址）、证书模式 `auto` / `fixed` / `none` / `weak16`、16 张弱中间证书选择、指定证书与私钥、允许弱 TLS 1.0/1.1（证书降级）、强制 TLS1.2、链接替换规则、会话与域名 CSV 导出。选中 `weak16` 时先选证书链并填 SAN 域名，点「生成弱证书」会重签 `pki/chain.pem`，再把证书模式切到 `fixed` 重启代理。
 
@@ -229,6 +239,36 @@ python certs\sign_leaf.py     # 重签后自动写回 pki\, 重启代理即可
 | 详情页对但装到官方 app | 有没有 `[serve] 规则命中` 行 |
 | 详情页改了但页面没变 | 车机 **清除商店数据** |
 | TLS 握手失败 | `python certs\verify_jsse.py` 看哪个根不可用 |
+| `SSLV3_ALERT_CERTIFICATE_UNKNOWN` | 设备不认下发的链：先跑 `cert_check`（见下节） |
+| 抓包代理报端口占用 | 万能服务已占 80/443，抓包会话直接看 `universal-out/proxy-sessions.jsonl` |
+
+### `certificate unknown` 三步处置
+
+车机在握手时回 `sslv3 alert certificate unknown`，含义很明确：**它不认我们下发的证书链**，跟 DNS、端口、APK 都无关。按顺序做三件事：
+
+```bash
+# 1) 看链的结构、有几条可达路径、哪一级断了
+python tools/cert_check.py --chain pki/chain.pem --key pki/leaf.key.pem
+
+# 2) 重签：任意一张弱中间证书都会同时写两条交叉签名路径（AAA + emSign），叶子用 RSA 2048
+python certs/sign_leaf.py
+
+# 3) 重启万能服务，让 fixed 模式重新加载（日志里应看到「下发证书链 4 张」）
+python tools/universal.py --cert-mode fixed --cert-file pki/chain.pem --key-file pki/leaf.key.pem
+```
+
+判定要点：
+
+- **日志只显示「下发证书链 2 张」** → 链里只有 AAA 一条路径，没有 AAA 老根的设备必拒。重签即可补齐 4 张。
+- **`cert_check` 里叶子是 EC** → 只能用 `ECDHE_ECDSA` 套件，老车机常直接失败。GUI 把「叶子密钥」改成 `RSA 2048` 再生成。
+- **两条路径都在、仍是 `certificate unknown`** → 设备信任库里两条根都没有。改用「自动签发」，把 `universal-out/wannengdns-ca.crt` 装进设备信任库，这是唯一不依赖老根的做法。
+- 想验证特定设备的信任库，先导出它的系统 CA 再本地模拟：
+
+```bash
+python tools/cert_check.py --ca device-ca-bundle.pem --sni prod-r-platform.z-onesoft.com
+```
+
+`cert_check` 输出里会直接给结论：几条路径、终点是哪张根、本地握手是成功还是「信任失败」，并区分信任问题和协议/套件问题。
 
 更详细的排查见操作指南第 10 节。
 

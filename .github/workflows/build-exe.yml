@@ -39,6 +39,7 @@ jobs:
           pyinstaller --noconfirm --clean --onefile --console --name "capture_proxy" --paths . --hidden-import proxy_server tools/capture_proxy.py
           pyinstaller --noconfirm --clean --onefile --console --name "pcap_decrypt" tools/pcap_decrypt.py
           pyinstaller --noconfirm --clean --onefile --console --name "universal" tools/universal.py
+          pyinstaller --noconfirm --clean --onefile --console --name "cert_check" tools/cert_check.py
 
       - name: Assemble portable package
         shell: pwsh
@@ -54,6 +55,7 @@ jobs:
           Copy-Item "dist/capture_proxy.exe" $pkg
           Copy-Item "dist/pcap_decrypt.exe" $pkg
           Copy-Item "dist/universal.exe" $pkg
+          Copy-Item "dist/cert_check.exe" $pkg
           Copy-Item "store_rules.json", "setup.ps1", "replace-rules.txt" $pkg
           Copy-Item -Recurse -Force "pki" "$pkg/pki"
           Copy-Item -Recurse -Force "certs" "$pkg/certs"
@@ -96,7 +98,7 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
-          pyinstaller --noconfirm --clean --onefile --windowed --name "MG4-Capture-GUI" --paths tools --paths certs --hidden-import capture_proxy --hidden-import pcap_decrypt --hidden-import proxy_server --hidden-import universal --hidden-import sign_leaf --add-data "pki;pki" --add-data "certs;certs" --add-data "store_rules.json;." --add-data "replace-rules.txt;." tools/capture_gui.py
+          pyinstaller --noconfirm --clean --onefile --windowed --name "MG4-Capture-GUI" --paths tools --paths certs --hidden-import capture_proxy --hidden-import pcap_decrypt --hidden-import proxy_server --hidden-import universal --hidden-import sign_leaf --hidden-import cert_check --add-data "pki;pki" --add-data "certs;certs" --add-data "store_rules.json;." --add-data "replace-rules.txt;." tools/capture_gui.py
 
       - name: Upload standalone exe
         uses: actions/upload-artifact@v4

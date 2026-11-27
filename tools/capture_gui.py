@@ -9,6 +9,7 @@ import json
 import os
 import queue
 import shutil
+import socket
 import subprocess
 import sys
 import threading
@@ -23,12 +24,14 @@ if getattr(sys, "frozen", False):
     DECRYPT = os.path.join(BASE, "pcap_decrypt.exe" if IS_WIN else "pcap_decrypt")
     UNIVERSAL = os.path.join(BASE, "universal.exe" if IS_WIN else "universal")
     SIGN_SCRIPT = os.path.join(BASE, "sign_leaf.exe" if IS_WIN else "sign_leaf")
+    CERT_CHECK = os.path.join(BASE, "cert_check.exe" if IS_WIN else "cert_check")
 else:
     BASE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     CAPTURE = os.path.join(BASE, "tools", "capture_proxy.py")
     DECRYPT = os.path.join(BASE, "tools", "pcap_decrypt.py")
     UNIVERSAL = os.path.join(BASE, "tools", "universal.py")
     SIGN_SCRIPT = os.path.join(BASE, "certs", "sign_leaf.py")
+    CERT_CHECK = os.path.join(BASE, "tools", "cert_check.py")
 
 RULES = os.path.join(BASE, "store_rules.json")
 KEY = os.path.join(BASE, "pki", "leaf.key.pem")
@@ -129,6 +132,11 @@ def _run_internal(kind, argv, q, state, proc):
                 import sign_leaf
                 sign_leaf = importlib.reload(sign_leaf)
                 code = sign_leaf.main() or 0
+            elif kind == "certcheck":
+                import importlib
+                import cert_check
+                cert_check = importlib.reload(cert_check)
+                code = cert_check.main() or 0
             else:
                 raise ValueError("未知任务类型: %s" % kind)
     except SystemExit as e:
@@ -314,6 +322,17 @@ class App(tk.Tk):
         self.lbl_proxy_addr = ttk.Label(gprx, style="Muted.TLabel", text="客户端代理地址：—")
         self.lbl_proxy_addr.grid(row=7, column=0, columnspan=4, sticky="w", pady=(5, 0))
         self.update_proxy_addr()
+
+        leaf = ttk.Frame(gprx)
+        leaf.grid(row=8, column=0, columnspan=4, sticky="ew", pady=(4, 0))
+        ttk.Label(leaf, text="叶子密钥", width=8).pack(side="left")
+        self.var_leaf_key = tk.StringVar(value="RSA 2048（老设备兼容最好）")
+        ttk.Combobox(leaf, textvariable=self.var_leaf_key, state="readonly", width=24,
+                     values=["RSA 2048（老设备兼容最好）", "EC P-256（体积小）"]).pack(side="left")
+        ttk.Button(leaf, text="证书链自检", command=self.run_cert_check).pack(
+            side="left", padx=(8, 0))
+        ttk.Label(leaf, text="握手被拒时先点这里", style="Muted.TLabel").pack(
+            side="left", padx=(8, 0))
 
         # ── 操作区 ────────────────────────────────────────────────
         tools = ttk.Frame(self, padding=(10, 4, 10, 2))
@@ -658,6 +677,46 @@ class App(tk.Tk):
             self.lbl_uni_state.configure(text="代理 运行中", bg="#DCFCE7", fg="#166534")
             self.update_proxy_addr()
 
+    def leaf_key_value(self):
+        return "ec" if self.var_leaf_key.get().startswith("EC") else "rsa"
+
+    def run_cert_check(self):
+        chain = self.var_cert_file.get().strip() or os.path.join(BASE, "pki", "chain.pem")
+        key = self.var_key_file.get().strip() or os.path.join(BASE, "pki", "leaf.key.pem")
+        if not os.path.exists(chain):
+            messagebox.showerror("错误", "找不到证书链：%s" % chain)
+            return
+        if not os.path.exists(key):
+            messagebox.showerror("错误", "找不到私钥：%s" % key)
+            return
+        argv = ["--chain", chain, "--key", key]
+        self.write_log("[SYS] 证书链自检：%s" % chain, "SYS")
+        self._spawn(_script(CERT_CHECK) + argv, "certcheck")
+
+    def _port_busy(self, port):
+        """检测端口是否已被占用；无权限绑定不算占用。"""
+        try:
+            p = int(str(port).strip())
+        except ValueError:
+            return False
+        s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        try:
+            s.bind(("0.0.0.0", p))
+            return False
+        except PermissionError:
+            return False
+        except OSError:
+            return True
+        finally:
+            try:
+                s.close()
+            except OSError:
+                pass
+
+    def _universal_ports(self):
+        return [p.strip() for p in self.var_proxy_ports.get().split(",") if p.strip()]
+
     def gen_weak_cert(self):
         slug = self.var_weak_cert.get().strip()
         if not slug:
@@ -666,11 +725,14 @@ class App(tk.Tk):
         env = os.environ.copy()
         env["MG4_INTER_SLUG"] = slug
         env["MG4_LEAF_DOMAINS"] = self.var_weak_domains.get().strip()
+        env["MG4_LEAF_KEY"] = self.leaf_key_value()
         # 冻结内部调用读的是当前进程环境，源码子进程读 env 副本
         os.environ.update({"MG4_INTER_SLUG": slug,
-                           "MG4_LEAF_DOMAINS": env["MG4_LEAF_DOMAINS"]})
+                           "MG4_LEAF_DOMAINS": env["MG4_LEAF_DOMAINS"],
+                           "MG4_LEAF_KEY": env["MG4_LEAF_KEY"]})
         cmd = _script(SIGN_SCRIPT)
-        self.write_log("[SYS] 用弱证书链 %s 签发叶子证书 ..." % slug, "SYS")
+        self.write_log("[SYS] 用弱证书链 %s 签发叶子证书（密钥 %s）..." % (
+            slug, env["MG4_LEAF_KEY"].upper()), "SYS")
         if self._spawn(cmd, "sign", env):
             self.var_cert_mode.set("指定证书")
             self.var_cert_file.set(os.path.join(BASE, "pki", "chain.pem"))
@@ -922,6 +984,24 @@ class App(tk.Tk):
             os.makedirs(out, exist_ok=True)
         except Exception as e:
             messagebox.showerror("错误", "无法创建输出目录：%s" % e)
+            return
+        port = self.var_port.get().strip()
+        uni_alive = (self.proc is not None and self.proc.poll() is None
+                     and self.proc_kind == "universal")
+        if uni_alive and port in self._universal_ports():
+            messagebox.showwarning(
+                "端口冲突",
+                "万能 DNS/代理正在监听 %s，抓包代理再绑 %s 会失败。\n\n"
+                "抓包会话已经由万能服务记录在 universal-out/proxy-sessions.jsonl，"
+                "直接在「抓包会话」页点刷新即可看到。\n\n"
+                "若要单独跑 capture_proxy，先把代理端口改成不含 %s 的端口。"
+                % (port, port, port))
+            return
+        if self._port_busy(port):
+            messagebox.showwarning(
+                "端口被占用",
+                "%s 端口已被其它进程占用。\n"
+                "先停掉占用的程序，或在「代理端口」里换一个不冲突的端口。" % port)
             return
         env = os.environ.copy()
         env["PROXY_RULES"] = self.var_rules.get()

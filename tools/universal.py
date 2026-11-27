@@ -329,22 +329,38 @@ class CertManager:
             self._load_fixed()
 
     def _configure(self, ctx):
+        legacy = (
+            "ECDHE-RSA-AES256-GCM-SHA384:ECDHE-RSA-AES128-GCM-SHA256:"
+            "ECDHE-ECDSA-AES256-GCM-SHA384:ECDHE-ECDSA-AES128-GCM-SHA256:"
+            "AES256-GCM-SHA384:AES128-GCM-SHA256:"
+            "ECDHE-RSA-AES256-SHA384:ECDHE-RSA-AES128-SHA256:"
+            "ECDHE-ECDSA-AES256-SHA384:ECDHE-ECDSA-AES128-SHA256:"
+            "ECDHE-RSA-AES256-SHA:ECDHE-RSA-AES128-SHA:"
+            "ECDHE-ECDSA-AES256-SHA:ECDHE-ECDSA-AES128-SHA:"
+            "AES256-SHA256:AES128-SHA256:AES256-SHA:AES128-SHA:DES-CBC3-SHA"
+            ":@SECLEVEL=0")
         try:
-            ctx.set_ciphers("DEFAULT:@SECLEVEL=0")
+            ctx.set_ciphers(legacy if self.allow_weak else "DEFAULT:@SECLEVEL=0")
         except Exception:
-            pass
-        try:
-            if self.force_tls12:
-                ctx.minimum_version = ssl.TLSVersion.TLSv1_2
-                ctx.maximum_version = ssl.TLSVersion.TLSv1_2
-            elif self.allow_weak:
-                ctx.minimum_version = ssl.TLSVersion.TLSv1
-                ctx.maximum_version = ssl.TLSVersion.TLSv1_2
-            else:
-                ctx.minimum_version = ssl.TLSVersion.TLSv1_2
-                ctx.maximum_version = ssl.TLSVersion.TLSv1_3
-        except Exception:
-            pass
+            try:
+                ctx.set_ciphers("DEFAULT:@SECLEVEL=0")
+            except Exception:
+                pass
+        import warnings as _w
+        with _w.catch_warnings():
+            _w.simplefilter("ignore", DeprecationWarning)
+            try:
+                if self.force_tls12:
+                    ctx.minimum_version = ssl.TLSVersion.TLSv1_2
+                    ctx.maximum_version = ssl.TLSVersion.TLSv1_2
+                elif self.allow_weak:
+                    ctx.minimum_version = ssl.TLSVersion.TLSv1
+                    ctx.maximum_version = ssl.TLSVersion.TLSv1_2
+                else:
+                    ctx.minimum_version = ssl.TLSVersion.TLSv1_2
+                    ctx.maximum_version = ssl.TLSVersion.TLSv1_3
+            except Exception:
+                pass
         ctx.options |= getattr(ssl, "OP_NO_COMPRESSION", 0)
         return ctx
 
@@ -401,19 +417,63 @@ class CertManager:
             raise SystemExit("指定证书文件不存在: %s" % self.cert_file)
         if not self.key_file or not os.path.exists(self.key_file):
             raise SystemExit("指定私钥文件不存在: %s" % self.key_file)
+        certs = x509.load_pem_x509_certificates(open(self.cert_file, "rb").read())
+        if not certs:
+            raise SystemExit("证书文件里没有证书: %s" % self.cert_file)
+        key = serialization.load_pem_private_key(open(self.key_file, "rb").read(), None)
+
+        # 叶子必须在最前；后端按 issuer->subject 排序去重，保证 OpenSSL 能建链
+        leaf, rest = certs[0], certs[1:]
+        chain = [leaf]
+        pool = list(rest)
+        while pool:
+            cur = chain[-1]
+            nxt = next((c for c in pool if c.subject == cur.issuer
+                        and c.public_bytes(serialization.Encoding.DER)
+                        != cur.public_bytes(serialization.Encoding.DER)), None)
+            if nxt is None:
+                break
+            chain.append(nxt)
+            pool.remove(nxt)
+        # 排序后剩下的（另一条交叉签名路径）原样附在末尾，路径构建会自己回溯
+        for c in pool:
+            if all(c.public_bytes(serialization.Encoding.DER) !=
+                   x.public_bytes(serialization.Encoding.DER) for x in chain):
+                chain.append(c)
+
+        chain_path = os.path.join(self.out, "cert-chain.pem")
+        with open(chain_path, "wb") as f:
+            for c in chain:
+                f.write(c.public_bytes(serialization.Encoding.PEM))
+
         ctx = self._configure(ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER))
-        ctx.load_cert_chain(certfile=self.cert_file, keyfile=self.key_file)
+        ctx.load_cert_chain(certfile=chain_path, keyfile=self.key_file)
         self.fixed_ctx = ctx
-        try:
-            certs = x509.load_pem_x509_certificates(open(self.cert_file, "rb").read())
-            key = serialization.load_pem_private_key(open(self.key_file, "rb").read(), None)
-            same = (hasattr(certs[0].public_key(), "public_numbers") and
-                    certs[0].public_key().public_numbers() == key.public_key().public_numbers())
-            log("指定证书 %s，私钥匹配=%s，证书链 %d 张" % (
-                self.cert_file, same, len(certs)), "OK" if same else "WARN")
-        except Exception as e:
-            log("指定证书诊断失败: %s" % e, "WARN")
-        log("证书模式：固定证书（访问其它域名会报域名不匹配）", "WARN")
+        self.cert_file = chain_path        # 后续诊断按归一化后的链看
+
+        same = (hasattr(leaf.public_key(), "public_numbers") and
+                leaf.public_key().public_numbers() == key.public_key().public_numbers())
+        log("指定证书 %s，私钥匹配=%s，下发证书链 %d 张" % (
+            os.path.basename(chain_path), same, len(chain)), "OK" if same else "ERROR")
+        for i, c in enumerate(chain):
+            log("  链 %d: %s  <-  %s" % (
+                i, c.subject.rfc4514_string()[:64], c.issuer.rfc4514_string()[:52]))
+        if not same:
+            log("私钥与叶子证书不匹配，握手一定失败：请重新生成或指定配套的 cert/key", "ERROR")
+
+        leaf_key = type(leaf.public_key()).__name__
+        if "EllipticCurve" in leaf_key:
+            log("叶子是 EC 密钥：只能用 ECDHE_ECDSA 套件，老车机常因套件不匹配握手失败；"
+                "建议在 GUI 把「叶子密钥」改成 RSA 2048 重新生成", "WARN")
+
+        roots = {c.issuer.rfc4514_string() for c in chain if c.subject != c.issuer}
+        chain_subjects = {c.subject.rfc4514_string() for c in chain}
+        missing = [r for r in roots if r not in chain_subjects]
+        if len(chain) <= 2:
+            log("链只有 %d 张、仅一条信任路径；设备若没有 %s 这张根，会报 "
+                "certificate unknown。重新「生成弱证书」会把两条交叉签名路径一起写进 chain.pem"
+                % (len(chain), missing[0] if missing else "对应根"), "WARN")
+        log("证书模式：固定证书（SAN 以外的域名会报域名不匹配）", "WARN")
 
     def context_for(self, host):
         if self.mode == "none":
@@ -607,7 +667,12 @@ class Proxy:
             try:
                 s.bind((self.args.proxy_bind, port))
             except OSError as e:
-                log("绑定 %s:%d 失败: %s" % (self.args.proxy_bind, port, e), "ERROR")
+                extra = ""
+                if getattr(e, "errno", None) in (48, 98, 10048):
+                    extra = (" 端口已被别的进程占用：抓包代理(capture_proxy)也默认监听 443，"
+                             "两者不能同时抢同一个端口。抓包请让流量走本服务，"
+                             "或在抓包页把端口改成 8443 之类")
+                log("绑定 %s:%d 失败: %s%s" % (self.args.proxy_bind, port, e, extra), "ERROR")
                 continue
             s.listen(128)
             threading.Thread(target=self._accept_loop, args=(s, port), daemon=True).start()
@@ -660,7 +725,19 @@ class Proxy:
             finally:
                 tls.close()
         except Exception as e:
-            log("TLS %s 处理失败: %s: %s" % (client, type(e).__name__, e), "ERROR")
+            msg = "%s: %s" % (type(e).__name__, e)
+            hint = ""
+            low = msg.lower()
+            if "certificate_unknown" in low or "unknown ca" in low:
+                hint = ("设备不认这条链。三种处置：① 重新「生成弱证书」拿到 4 张双路径链；"
+                        "② 把叶子密钥换成 RSA 2048 再生成；"
+                        "③ 改用「自动签发」并把自建根证书装进设备信任库")
+            elif "unknown_ca" in low or "self signed" in low or "unable to get" in low:
+                hint = "设备信任库缺少链根，走「自动签发 + 装根」这条最稳"
+            elif "no shared cipher" in low or "wrong version number" in low:
+                hint = "设备与代理没有共同套件/协议版本：勾选「允许弱 TLS 1.0/1.1」或换 RSA 叶子"
+            log("TLS %s 处理失败: %s%s" % (client, msg, (" | 提示：" + hint) if hint else ""),
+                "ERROR")
 
     def _tunnel(self, conn, client, host, port):
         try:

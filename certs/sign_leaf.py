@@ -39,25 +39,35 @@ os.makedirs(OUT, exist_ok=True)
 #       certs/impacted-intermediates.json 中列出的 16 张弱中间证书。
 INTER_SLUG = os.environ.get("MG4_INTER_SLUG") or "EM_OV_TLS_CA___G3C__aaa"
 
-# chain.pem 组成 (经 JSSE/Android 风格真实握手矩阵验证, 3/3 信任库全覆盖):
-#   1) leaf                     —— 本脚本签发, SAN 覆盖两个域名
-#   2) EM OV TLS CA - G3C (AAA 交叉签名版)  —— 通往 AAA Certificate Services
-#   3) EM OV TLS CA - G3C (emSign 签发版)  —— 通往 emSign Root TLS CA - G3
+# chain.pem 组成 (任意 1 张弱中间证书都按同样规则补齐, 形成双路径):
+#   1) leaf                                 —— 本脚本签发, SAN 覆盖全部域名
+#   2) 所选中间证书 (AAA Certificate Services 交叉签名版)
+#        -> 通往 AAA Certificate Services (Comodo 老根, 老车机最常见)
+#   3) 同一张中间证书的 emSign 交叉签名版 (subject 相同, issuer 不同)
+#        -> 通往 emSign Root TLS CA - G3
 #   4) emSign Root TLS CA - G3 (由 emSign ECC Root CA - G3 交叉签名)
 #        -> 通往 emSign ECC Root CA - G3
 #
-# 为什么 2 和 3 可以共存:
-#   两版 intermediate 的 **subject 完全相同** (EM OV TLS CA - G3C), 但 issuer 不同。
-#   JSSE/Conscrypt 的路径构建会回溯尝试备选分支, 因此两个根库都能命中;
-#   而只发其中一版时, 另一族根库就无法建链。第 4 张让 emSign ECC Root 也可达。
+# 为什么两条路径要同时下发:
+#   两版 intermediate 的 subject 完全相同、issuer 不同。JSSE/Conscrypt 的路径
+#   构建会回溯尝试备选分支, 两条路径都在时, 设备只要有其中一条根就能建链;
+#   只发 AAA 那一条时, 没有 AAA 老根的设备会直接报 certificate unknown。
 #
-# 注意: 第 4 张虽然与客户端信任锚可能同名, 但因为它不是自签 (issuer 是
-#   emSign ECC Root CA - G3), 不会造成路径歧义 —— 这是实测 3/3 的必要条件。
-# 这两张追加链证书只对默认 G3C 链验证过；切换到其它 15 张时跳过，避免错链。
-EXTRA_CERTS = ([
-    "chainpart1.pem",   # EM OV TLS CA - G3C (emSign Root TLS CA - G3 签发)
-    "chainpart2.pem",   # emSign Root TLS CA - G3 (emSign ECC Root CA - G3 交叉签名)
-] if INTER_SLUG == "EM_OV_TLS_CA___G3C__aaa" else [])
+# 注意: 第 4 张与客户端信任锚同名, 但不是自签 (issuer 是 emSign ECC Root CA - G3),
+#   不会造成路径歧义。
+def _alt_chain_files():
+    """返回需要追加到 chain.pem 的链证书: [(来源目录, 文件名), ...]。"""
+    base = re.sub(r"__(aaa|emsign)$", "", INTER_SLUG)
+    variant = INTER_SLUG[len(base):]
+    alt = base + ("__emsign" if variant == "__aaa" else "__aaa")
+    items = []
+    if os.path.exists(os.path.join(INTER, alt + ".pem")):
+        items.append(("inter", alt + ".pem"))
+    items.append(("certs", "chainpart2.pem"))   # emSign Root TLS CA - G3
+    return items
+
+
+EXTRA_CERTS = _alt_chain_files()
 
 _DEFAULT_DOMAINS = [
     "prod-r-platform.z-onesoft.com",
@@ -100,6 +110,24 @@ def ensure_extra_certs():
             f.write(c.strip() + "\n")
 
 
+def resolve_extra(src, name):
+    """把 (来源目录, 文件名) 解析成可用路径；缺失时按 subject 在 certs/ 里兜底查找。"""
+    path = os.path.join(INTER if src == "inter" else CERTS, name)
+    if os.path.exists(path):
+        return path
+    if name == "chainpart2.pem":
+        # 兜底: 在任何 pem 里找 subject CN = emSign Root TLS CA - G3 的证书
+        import glob
+        for cand in glob.glob(os.path.join(CERTS, "*.pem")):
+            try:
+                for c in x509.load_pem_x509_certificates(open(cand, "rb").read()):
+                    if "emSign Root TLS CA - G3" in c.subject.rfc4514_string():
+                        return cand
+            except Exception:
+                continue
+    return None
+
+
 def main():
     ensure_extra_certs()
     inter_pem = open(os.path.join(INTER, INTER_SLUG + ".pem"), "rb").read()
@@ -119,8 +147,13 @@ def main():
     print(f"     签发者 {inter.issuer.rfc4514_string()}")
     print(f"     私钥与公钥坐标一致 (d 已正确还原)")
 
-    # 叶子密钥: RSA 2048 (兼容老车机 TLS 密码套件最广)
-    leaf_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    # 叶子密钥: 默认 RSA 2048 (兼容老车机 TLS 密码套件最广);
+    # GUI 可用 MG4_LEAF_KEY=ec 切到 EC P-256（体积小, 但只支持 ECDHE_ECDSA 套件）
+    leaf_kind = (os.environ.get("MG4_LEAF_KEY") or "rsa").strip().lower()
+    if leaf_kind == "ec":
+        leaf_key = ec.generate_private_key(ec.SECP256R1())
+    else:
+        leaf_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
 
     now = dt.datetime.now(dt.timezone.utc)
     not_before = now - dt.timedelta(days=365)          # 一年前起算
@@ -168,19 +201,25 @@ def main():
     leaf = builder.sign(private_key=inter_key, algorithm=hashes.SHA384())
 
     chain_path = os.path.join(OUT, "chain.pem")
+    written = [leaf]
     with open(chain_path, "wb") as f:
         f.write(leaf.public_bytes(serialization.Encoding.PEM))
-        # 中间证书: AAA Certificate Services 交叉签名版
+        # 中间证书: 所选版本 (AAA Certificate Services 交叉签名版)
         f.write(inter.public_bytes(serialization.Encoding.PEM))
-        # 追加 emSign 原签发版中间证书 + emSign Root TLS CA - G3 (由 emSign ECC Root CA - G3 交叉签名)
-        # -> 给车机第二条信任路径 (emSign ECC Root CA - G3 在 Apple/Chrome/MS/Mozilla 四家根库都在)
-        for extra in EXTRA_CERTS:
-            p = os.path.join(CERTS, extra)
-            if os.path.exists(p):
-                f.write(open(p, "rb").read())
-                print(f"[OK] 追加链证书 {extra}")
-            else:
-                print(f"[WARN] 缺少 {extra}, 跳过")
+        written.append(inter)
+        # 追加第二条路径: 同一中间证书的另一种交叉签名版 + emSign Root TLS CA - G3
+        for src, extra in EXTRA_CERTS:
+            p = resolve_extra(src, extra)
+            if not p:
+                print(f"[WARN] 缺少 {extra}，第二条信任路径不完整")
+                continue
+            for c in x509.load_pem_x509_certificates(open(p, "rb").read()):
+                if any(c.public_bytes(serialization.Encoding.DER) ==
+                       w.public_bytes(serialization.Encoding.DER) for w in written):
+                    continue                     # 去重
+                f.write(c.public_bytes(serialization.Encoding.PEM))
+                written.append(c)
+                print(f"[OK] 追加链证书 {extra}: {c.subject.rfc4514_string()[:56]}")
 
     key_path = os.path.join(OUT, "leaf.key.pem")
     with open(key_path, "wb") as f:
@@ -194,9 +233,15 @@ def main():
     print(f"     SAN = {', '.join(DOMAINS)}")
     print(f"     notBefore = {not_before.isoformat()}")
     print(f"     notAfter  = {not_after.isoformat()}")
+    print(f"     叶子密钥 = {leaf_key.__class__.__name__} "
+          f"{getattr(leaf_key, 'key_size', '')}")
     print(f"     签名算法 = {leaf.signature_algorithm_oid._name}")
+    print(f"     链长度 = {len(written)} 张")
+    for i, c in enumerate(written):
+        print(f"       {i}: {c.subject.rfc4514_string()[:60]}")
     print(f"     -> {chain_path}")
     print(f"     -> {key_path}")
+    print("     自检: python tools/cert_check.py   (或 GUI「证书链自检」)")
     return 0
 
 
