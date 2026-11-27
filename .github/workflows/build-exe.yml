@@ -35,6 +35,10 @@ jobs:
           pyinstaller --noconfirm --clean --onefile --console --name "proxy_server" proxy_server.py
           pyinstaller --noconfirm --clean --onefile --console --name "selftest" selftest.py
           pyinstaller --noconfirm --clean --onefile --console --name "sign_leaf" certs/sign_leaf.py
+          pyinstaller --noconfirm --clean --onefile --windowed --name "MG4-Capture-GUI" tools/capture_gui.py
+          pyinstaller --noconfirm --clean --onefile --console --name "capture_proxy" tools/capture_proxy.py
+          pyinstaller --noconfirm --clean --onefile --console --name "pcap_decrypt" tools/pcap_decrypt.py
+          pyinstaller --noconfirm --clean --onefile --console --name "universal" tools/universal.py
 
       - name: Assemble portable package
         shell: pwsh
@@ -46,7 +50,11 @@ jobs:
           Copy-Item "dist/proxy_server.exe" $pkg
           Copy-Item "dist/selftest.exe" $pkg
           Copy-Item "dist/sign_leaf.exe" $pkg
-          Copy-Item "store_rules.json", "setup.ps1" $pkg
+          Copy-Item "dist/MG4-Capture-GUI.exe" $pkg
+          Copy-Item "dist/capture_proxy.exe" $pkg
+          Copy-Item "dist/pcap_decrypt.exe" $pkg
+          Copy-Item "dist/universal.exe" $pkg
+          Copy-Item "store_rules.json", "setup.ps1", "replace-rules.txt" $pkg
           Copy-Item -Recurse -Force "pki" "$pkg/pki"
           Copy-Item -Recurse -Force "certs" "$pkg/certs"
           New-Item -ItemType Directory -Force -Path "$pkg/apk" | Out-Null
@@ -67,3 +75,39 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           files: dist/MG4-APK-Injector-Windows.zip
+
+  build-capture-single:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install pyinstaller cryptography
+
+      - name: Build standalone capture GUI exe
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          pyinstaller --noconfirm --clean --onefile --windowed --name "MG4-Capture-GUI" --paths tools --hidden-import capture_proxy --hidden-import pcap_decrypt --hidden-import proxy_server --add-data "pki;pki" --add-data "store_rules.json;." --add-data "replace-rules.txt;." tools/capture_gui.py
+
+      - name: Upload standalone exe
+        uses: actions/upload-artifact@v4
+        with:
+          name: MG4-Capture-GUI-Single
+          path: dist/MG4-Capture-GUI.exe
+          if-no-files-found: error
+          retention-days: 90
+
+      - name: Publish standalone exe to Release
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/MG4-Capture-GUI.exe

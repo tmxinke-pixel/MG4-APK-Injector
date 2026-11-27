@@ -1,0 +1,8 @@
+# 万能代理 · 链接替换规则
+# 格式：匹配模式 = 本地文件
+# 匹配模式对完整 URL 匹配（不区分大小写），支持 * 通配。
+# 相对路径按程序目录解析。保存后立即生效，无需重启代理。
+#
+# 示例：
+# https://shop.example.com/apk/*.apk = apk/my.apk
+# *prod-dp-public-es33*.apk = apk/2.apk

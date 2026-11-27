@@ -34,6 +34,49 @@ python gui.py          # 或直接双击 run_gui.bat
 
 ---
 
+## TLS 明文抓包
+
+`tools/` 下两个工具，都用项目自带的 `pki/chain.pem` + `pki/leaf.key.pem`：
+
+| 工具 | 场景 | 命令 |
+|---|---|---|
+| `tools/capture_proxy.py` | 主动解密：把车机流量拐到本机代理，直接落盘明文 HTTP（serve/patch/透传全记录） | `python3 tools/capture_proxy.py --out capture` |
+| `tools/pcap_decrypt.py` | 离线解密：抓好的 pcap 用 RSA 叶子私钥还原会话密钥（仅 RSA 密钥交换套件） | `python3 tools/pcap_decrypt.py --pcap x.pcap --out decrypted` |
+
+主动抓包会输出 `capture.jsonl`、每个事务的 `*.req.bin` / `*.rsp.bin`；离线解密会输出 `sslkey.log`（可直接拖进 Wireshark）、双向明文和 `report.json`。ECDHE 套件没有前向保密以外的解密入口，走主动代理那一路。
+
+抓包工具也有独立 GUI，不依赖主控制台：
+
+```bash
+python3 tools/capture_gui.py
+# Windows: 双击 run_capture_gui.bat，或打包后的 MG4-Capture-GUI.exe
+```
+
+界面分两块：① 主动抓包（填输出目录 / 网关 / 端口 / 规则，一键启停，可打开输出目录）；② 离线解密（选 pcap 和私钥，一键导出）。右侧日志实时显示子进程输出，可复制或清空。GUI 只是外壳，调用的仍是上面两个脚本。
+
+---
+
+## 万能 DNS / 代理（参考 WanNengDns.exe）
+
+GUI 第 ⑤ 区集成了同类能力，命令行入口是 `tools/universal.py`：
+
+```bash
+python3 tools/universal.py --dns-port 53 --proxy-ports 80,443 \
+    --target4 192.168.137.1 --cert-mode auto --out universal-out
+```
+
+| 能力 | 说明 |
+|---|---|
+| 万能 DNS | 任意域名（含不存在的）统一 A/AAAA 应答到指定 IP，UDP+TCP，查询流水与域名 CSV 导出 |
+| 证书模式 | `auto` 自建根 CA 实时给每个域名签证书；`fixed` 用指定 cert+key；`none` 只做 TCP 隧道不解密 |
+| 证书降级 | 勾选「允许弱 TLS 1.0/1.1」或「强制 TLS1.2」，关闭 OpenSSL SECLEVEL 限制以接住老车机 |
+| 链接替换 | `replace-rules.txt` 写 `匹配模式 = 本地文件`，支持 `*`，改完即时生效 |
+| 会话抓取 | `universal-out/proxy-sessions.jsonl` 记录请求/响应摘要，GUI 可导出可读 txt |
+
+`auto` 模式先让目标设备安装 `universal-out/wannengdns-ca.crt`（同目录还有 `.pfx`，密码为空），之后 HTTPS 就能解密查看。`fixed` 模式填证书链与私钥文件，访问其它域名会报域名不匹配。
+
+---
+
 ## Windows exe 打包（GitHub Actions）
 
 `.github/workflows/build-exe.yml` 在 `windows-latest` 上用 PyInstaller 构建四个独立 exe，

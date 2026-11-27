@@ -1,0 +1,12 @@
+# 目标设备 DNS 指向 SERVER_IP 时生效；若走 WireGuard，把 SERVER_IP 换成隧道 IP
+listen-address=SERVER_IP
+bind-interfaces
+port=53
+no-resolv
+server=223.5.5.5
+address=/API_HOST/SERVER_IP
+address=/DOWNLOAD_HOST_A/SERVER_IP
+address=/DOWNLOAD_HOST_B/SERVER_IP
+cache-size=1000
+log-queries
+log-facility=/var/log/dnsmasq.log

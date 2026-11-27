@@ -1,0 +1,20 @@
+[Unit]
+Description=MG4 store MITM proxy (multi-store)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=root
+WorkingDirectory=/opt/mg4-proxy
+Environment=PROXY_GATEWAY=0.0.0.0
+Environment=PROXY_PORT=443
+Environment=PROXY_UPSTREAM_DNS=223.5.5.5
+Environment=PROXY_RULES=/opt/mg4-proxy/store_rules.json
+ExecStart=/usr/bin/python3 /opt/mg4-proxy/proxy_server.py
+Restart=always
+RestartSec=3
+LimitNOFILE=65535
+
+[Install]
+WantedBy=multi-user.target

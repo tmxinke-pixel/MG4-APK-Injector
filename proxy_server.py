@@ -41,7 +41,7 @@ LOG_PATH = os.path.join(BASE, "proxy.log")
 
 GATEWAY_IP = "192.168.137.1"
 LISTEN_PORT = 443
-UPSTREAM_DNS = "223.5.5.5"
+UPSTREAM_DNS = os.environ.get("PROXY_UPSTREAM_DNS", "223.5.5.5")
 CHUNK = 256 * 1024
 
 # 测试实例 (PROXY_PORT 非 443) 写独立日志, 避免污染主代理的 proxy.log

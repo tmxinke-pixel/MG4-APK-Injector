@@ -33,6 +33,9 @@ PROXY_SCRIPT = os.path.join(BASE, "proxy_server.py")
 SETUP_SCRIPT = os.path.join(BASE, "setup.ps1")
 SELFTEST_SCRIPT = os.path.join(BASE, "selftest.py")
 SIGN_SCRIPT = os.path.join(BASE, "certs", "sign_leaf.py")
+UNIVERSAL_SCRIPT = os.path.join(BASE, "tools", "universal.py")
+UNIVERSAL_OUT = os.path.join(BASE, "universal-out")
+ROOT_CERT_NAME = "wannengdns-ca.crt"
 CHAIN_PATH = os.path.join(BASE, "pki", "chain.pem")
 
 
@@ -135,6 +138,7 @@ class App(tk.Tk):
         self.q = queue.Queue()
         self.proc = None            # 当前子进程 (代理或辅助命令)
         self.proc_kind = None       # "proxy" / "tool"
+        self.universal_proc = None  # 万能 DNS/代理独立子进程
         self.reader = None
         self.started_at = None
         self.log_count = 0
@@ -290,6 +294,91 @@ class App(tk.Tk):
         ttk.Label(c4, style="Muted.TLabel",
                   text="证书到期或商店更换下载域名时使用；重签后重启代理。").pack(
                       anchor="w", pady=(4, 0))
+
+        # --- 万能 DNS / 代理 (参考 WanNengDns.exe)
+        c5 = self.card(self.left, "⑤ 万能 DNS / 代理（参考版）",
+                       "任意域名统一指到热点 IP；HTTPS 支持自动签发 / 指定证书 / 纯隧道，含弱 TLS 与链接替换。")
+        g5 = ttk.Frame(c5)
+        g5.pack(fill="x")
+
+        def pair(parent, r, c, label, var, width=14):
+            ttk.Label(parent, text=label).grid(row=r, column=c * 2, sticky="w", pady=2)
+            ttk.Entry(parent, textvariable=var, width=width).grid(
+                row=r, column=c * 2 + 1, sticky="ew", pady=2, padx=(4, 8))
+
+        self.var_udns_bind = tk.StringVar(value="0.0.0.0")
+        self.var_udns_port = tk.StringVar(value="53")
+        self.var_utarget4 = tk.StringVar(value="192.168.137.1")
+        self.var_utarget6 = tk.StringVar(value="")
+        self.var_uttl = tk.StringVar(value="60")
+        self.var_uproxy_bind = tk.StringVar(value="0.0.0.0")
+        self.var_uproxy_ports = tk.StringVar(value="80,443")
+        self.var_upstream_dns = tk.StringVar(value="223.5.5.5,114.114.114.114")
+        self.var_capture_limit = tk.StringVar(value="64")
+        self.var_cert_mode = tk.StringVar(value="auto")
+        self.var_cert_file = tk.StringVar()
+        self.var_key_file = tk.StringVar()
+        self.var_replace_rules = tk.StringVar(
+            value=os.path.join(BASE, "replace-rules.txt"))
+
+        pair(g5, 0, 0, "DNS 监听", self.var_udns_bind)
+        pair(g5, 0, 1, "DNS 端口", self.var_udns_port)
+        pair(g5, 0, 2, "目标 IPv4", self.var_utarget4)
+        pair(g5, 1, 0, "目标 IPv6", self.var_utarget6)
+        pair(g5, 1, 1, "TTL", self.var_uttl)
+        pair(g5, 1, 2, "代理监听", self.var_uproxy_bind)
+        pair(g5, 2, 0, "代理端口", self.var_uproxy_ports)
+        pair(g5, 2, 1, "回源 DNS", self.var_upstream_dns, 20)
+        pair(g5, 2, 2, "捕获 KB", self.var_capture_limit)
+        for col in (1, 3, 5):
+            g5.columnconfigure(col, weight=1)
+
+        rmode = ttk.Frame(c5)
+        rmode.pack(fill="x", pady=2)
+        ttk.Label(rmode, text="证书模式", width=12).pack(side="left")
+        ttk.Combobox(rmode, textvariable=self.var_cert_mode, state="readonly",
+                     values=["auto", "fixed", "none"], width=12).pack(side="left")
+        ttk.Label(rmode, text="auto=自动签发 / fixed=指定证书 / none=纯隧道",
+                  style="Muted.TLabel").pack(side="left", padx=(8, 0))
+
+        for label, var, cmd in (
+                ("证书文件", self.var_cert_file, self.browse_cert),
+                ("私钥文件", self.var_key_file, self.browse_key),
+                ("替换规则", self.var_replace_rules, self.browse_rules)):
+            row = ttk.Frame(c5)
+            row.pack(fill="x", pady=2)
+            ttk.Label(row, text=label, width=12).pack(side="left")
+            ttk.Entry(row, textvariable=var).pack(side="left", fill="x", expand=True)
+            ttk.Button(row, text="…", width=3, command=cmd).pack(side="left", padx=(4, 0))
+
+        opts = ttk.Frame(c5)
+        opts.pack(fill="x", pady=4)
+        self.var_udns_tcp = tk.BooleanVar(value=True)
+        self.var_allow_weak = tk.BooleanVar(value=True)
+        self.var_force_tls12 = tk.BooleanVar(value=False)
+        ttk.Checkbutton(opts, text="DNS UDP+TCP", variable=self.var_udns_tcp).pack(side="left")
+        ttk.Checkbutton(opts, text="允许弱 TLS 1.0/1.1",
+                        variable=self.var_allow_weak).pack(side="left", padx=(8, 0))
+        ttk.Checkbutton(opts, text="强制 TLS1.2",
+                        variable=self.var_force_tls12).pack(side="left", padx=(8, 0))
+
+        bb = ttk.Frame(c5)
+        bb.pack(fill="x", pady=(8, 2))
+        self.btn_universal = ttk.Button(
+            bb, text="▶ 启动万能 DNS/代理", style="Primary.TButton",
+            command=self.toggle_universal)
+        self.btn_universal.grid(row=0, column=0, columnspan=3, sticky="ew", pady=2)
+        ttk.Button(bb, text="根证书", command=self.show_root_cert).grid(
+            row=1, column=0, sticky="ew", padx=(0, 3))
+        ttk.Button(bb, text="导出会话", command=self.export_universal_sessions).grid(
+            row=1, column=1, sticky="ew", padx=3)
+        ttk.Button(bb, text="导出域名", command=self.export_universal_dns).grid(
+            row=1, column=2, sticky="ew", padx=(3, 0))
+        bb.columnconfigure((0, 1, 2), weight=1)
+        ttk.Label(c5, style="Muted.TLabel",
+                  text="auto 模式：先把 universal-out/wannengdns-ca.crt 装到车机/手机；"
+                       "fixed 模式填 cert+key；none 模式只看隧道不解密。",
+                  wraplength=380, justify="left").pack(anchor="w", pady=(4, 0))
 
         # 右侧：日志
         lc = ttk.Frame(right_outer, style="Card.TFrame", padding=10)
@@ -468,6 +557,10 @@ class App(tk.Tk):
                     self.write_log("[SYS] 子进程退出，返回码 %s" % item[1], "SYS")
                     self.proc = None
                     self.proc_kind = None
+                elif isinstance(item, tuple) and item[0] == "__universal_exit__":
+                    self.btn_universal.config(text="▶ 启动万能 DNS/代理")
+                    self.write_log("[SYS] 万能服务退出，返回码 %s" % item[1], "SYS")
+                    self.universal_proc = None
                 else:
                     self.write_log(item)
         except queue.Empty:
@@ -587,11 +680,176 @@ class App(tk.Tk):
         self.cert_text = cert_expiry()
         self.write_log("[SYS] 当前证书: %s" % self.cert_text, "SYS")
 
+    # ------------------------------------------------------ 万能 DNS / 代理
+    def universal_args(self):
+        ports = self.var_uproxy_ports.get().strip()
+        if not ports or not all(p.strip().isdigit() for p in ports.split(",")):
+            messagebox.showerror("错误", "代理端口填 80,443 这类逗号分隔的数字")
+            return None
+        prefix, target = bundled_tool("universal", UNIVERSAL_SCRIPT)
+        if not os.path.exists(target):
+            messagebox.showerror("错误", "找不到万能服务程序：%s" % target)
+            return None
+        argv = list(prefix) + [
+            "--dns-bind", self.var_udns_bind.get().strip(),
+            "--dns-port", self.var_udns_port.get().strip(),
+            "--target4", self.var_utarget4.get().strip(),
+            "--ttl", self.var_uttl.get().strip(),
+            "--proxy-bind", self.var_uproxy_bind.get().strip(),
+            "--proxy-ports", ports,
+            "--upstream-dns", self.var_upstream_dns.get().strip(),
+            "--cert-mode", self.var_cert_mode.get(),
+            "--out", UNIVERSAL_OUT,
+            "--replace-rules", self.var_replace_rules.get().strip(),
+            "--capture-limit", self.var_capture_limit.get().strip(),
+        ]
+        if self.var_utarget6.get().strip():
+            argv += ["--target6", self.var_utarget6.get().strip()]
+        if not self.var_udns_tcp.get():
+            argv.append("--no-tcp-dns")
+        if self.var_cert_mode.get() == "fixed":
+            if not self.var_cert_file.get().strip() or not self.var_key_file.get().strip():
+                messagebox.showerror("错误", "fixed 模式需要填写证书文件和私钥文件")
+                return None
+            argv += ["--cert-file", self.var_cert_file.get().strip(),
+                     "--key-file", self.var_key_file.get().strip()]
+        if self.var_allow_weak.get():
+            argv.append("--allow-weak-tls")
+        if self.var_force_tls12.get():
+            argv.append("--force-tls12")
+        return argv
+
+    def start_universal(self):
+        if self.universal_proc and self.universal_proc.poll() is None:
+            return
+        argv = self.universal_args()
+        if not argv:
+            return
+        env = os.environ.copy()
+        env["PYTHONIOENCODING"] = "utf-8"
+        env["PYTHONUNBUFFERED"] = "1"
+        flags = subprocess.CREATE_NEW_PROCESS_GROUP if IS_WIN else 0
+        try:
+            self.universal_proc = subprocess.Popen(
+                argv, cwd=BASE, env=env, stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT, text=True, encoding="utf-8",
+                errors="replace", bufsize=1, creationflags=flags)
+        except Exception as e:
+            self.write_log("[ERROR] 万能服务启动失败: %s" % e, "ERROR")
+            return
+        self.btn_universal.config(text="■ 停止万能 DNS/代理")
+        self.write_log("[SYS] 万能 DNS/代理已启动（输出目录 %s）" % UNIVERSAL_OUT, "SYS")
+        threading.Thread(target=self._pump_universal,
+                         args=(self.universal_proc,), daemon=True).start()
+
+    def _pump_universal(self, proc):
+        try:
+            for line in proc.stdout:
+                self.q.put(line)
+        except Exception as e:
+            self.q.put("[ERROR] 万能服务输出读取失败: %s\n" % e)
+        self.q.put(("__universal_exit__", proc.poll()))
+
+    def stop_universal(self):
+        p = self.universal_proc
+        if p is None or p.poll() is not None:
+            self.btn_universal.config(text="▶ 启动万能 DNS/代理")
+            return
+        try:
+            if IS_WIN:
+                subprocess.run(["taskkill", "/PID", str(p.pid), "/T", "/F"],
+                               capture_output=True, timeout=10)
+            else:
+                os.killpg(os.getpgid(p.pid), signal.SIGTERM)
+        except Exception as e:
+            self.write_log("[WARN] 终止万能服务异常，尝试 terminate: %s" % e, "WARN")
+            p.terminate()
+        self.write_log("[SYS] 已发送万能服务停止指令", "SYS")
+        self.btn_universal.config(text="▶ 启动万能 DNS/代理")
+
+    def toggle_universal(self):
+        if self.universal_proc and self.universal_proc.poll() is None:
+            self.stop_universal()
+        else:
+            self.start_universal()
+
+    def browse_cert(self):
+        p = filedialog.askopenfilename(
+            title="选择证书链 PEM", filetypes=[("证书", "*.pem *.crt *.cer"), ("所有文件", "*.*")])
+        if p:
+            self.var_cert_file.set(p)
+
+    def browse_key(self):
+        p = filedialog.askopenfilename(
+            title="选择私钥 PEM", filetypes=[("私钥", "*.pem *.key"), ("所有文件", "*.*")])
+        if p:
+            self.var_key_file.set(p)
+
+    def browse_rules(self):
+        p = filedialog.askopenfilename(
+            title="选择链接替换规则", filetypes=[("文本文件", "*.txt"), ("所有文件", "*.*")])
+        if p:
+            self.var_replace_rules.set(p)
+
+    def edit_replace_rules(self):
+        p = self.var_replace_rules.get().strip() or os.path.join(BASE, "replace-rules.txt")
+        if not os.path.exists(p):
+            with open(p, "w", encoding="utf-8") as f:
+                f.write("# 格式：匹配模式 = 本地文件\n# 例：https://shop.example.com/apk/*.apk = apk/my.apk\n")
+        try:
+            if IS_WIN:
+                os.startfile(p)
+            elif sys.platform == "darwin":
+                subprocess.Popen(["open", p])
+            else:
+                subprocess.Popen(["xdg-open", p])
+            self.write_log("[SYS] 已打开替换规则: %s" % p, "SYS")
+        except Exception as e:
+            self.write_log("[WARN] 打开失败，请手动编辑: %s (%s)" % (p, e), "WARN")
+
+    def show_root_cert(self):
+        p = os.path.join(UNIVERSAL_OUT, ROOT_CERT_NAME)
+        if not os.path.exists(p):
+            messagebox.showinfo("提示", "先用 auto 模式启动一次万能服务，即可生成根证书：\n%s" % p)
+            return
+        messagebox.showinfo("万能根证书", "路径：%s\n\n"
+                            "手机安装：设置 → 安全 → 加密与凭据 → 安装证书 → CA 证书\n"
+                            "安装后 HTTPS 页面不会再报证书错误，代理就能看到明文。" % p)
+
+    def export_universal_sessions(self):
+        p = filedialog.asksaveasfilename(
+            defaultextension=".txt", initialfile="universal-sessions.txt",
+            filetypes=[("文本文件", "*.txt")])
+        if not p:
+            return
+        prefix, target = bundled_tool("universal", UNIVERSAL_SCRIPT)
+        if not os.path.exists(target):
+            messagebox.showerror("错误", "找不到万能服务程序：%s" % target)
+            return
+        self._spawn(list(prefix) + ["--out", UNIVERSAL_OUT,
+                                    "--export-sessions", p], "tool")
+
+    def export_universal_dns(self):
+        p = filedialog.asksaveasfilename(
+            defaultextension=".csv", initialfile="universal-domains.csv",
+            filetypes=[("CSV 文件", "*.csv")])
+        if not p:
+            return
+        prefix, target = bundled_tool("universal", UNIVERSAL_SCRIPT)
+        if not os.path.exists(target):
+            messagebox.showerror("错误", "找不到万能服务程序：%s" % target)
+            return
+        self._spawn(list(prefix) + ["--out", UNIVERSAL_OUT, "--export-dns", p], "tool")
+
     def on_close(self):
         if self.proc and self.proc.poll() is None:
-            if not messagebox.askyesno("退出", "子进程仍在运行，确定要退出吗？"):
+            if not messagebox.askyesno("退出", "代理子进程仍在运行，确定要退出吗？"):
                 return
             self.stop_proxy()
+        if self.universal_proc and self.universal_proc.poll() is None:
+            if not messagebox.askyesno("退出", "万能 DNS/代理仍在运行，确定要退出吗？"):
+                return
+            self.stop_universal()
         self.destroy()
 
 

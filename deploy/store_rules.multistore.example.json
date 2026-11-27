@@ -1,0 +1,35 @@
+{
+  "_comment": "多商店模板：复制为 store_rules.<store>.json，用 PROXY_RULES 指定。set 里的点路径必须在上游 JSON 中已存在；本代理只改字段，不新增字段。",
+  "apk_path": "apk/PAYLOAD.apk",
+  "apk_size": 123456789,
+  "serve": [
+    {
+      "_comment": "下载域名 A：按前缀拦截，整段回本地 APK",
+      "host": "DOWNLOAD_HOST_A",
+      "path_prefix": "/ecology/",
+      "file": "apk/PAYLOAD.apk"
+    },
+    {
+      "_comment": "下载域名 B：按后缀拦截，适配 hash 文件名",
+      "host": "DOWNLOAD_HOST_B",
+      "path_suffix": ".apk",
+      "file": "apk/PAYLOAD.apk"
+    }
+  ],
+  "patch": [
+    {
+      "_comment": "详情接口：先回源取真数据，再按点路径改字段",
+      "host": "API_HOST",
+      "method": "POST",
+      "path_prefix": "/api/app/detail",
+      "set": {
+        "data.appName": "NEW_APP_NAME",
+        "data.appPackage": "com.example.newapp",
+        "data.appActualSize": "120000",
+        "data.appDisplaySize": "120M"
+      },
+      "upstream_host": "REAL_API_HOST",
+      "upstream_scheme": "https"
+    }
+  ]
+}
