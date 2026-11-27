@@ -12,6 +12,7 @@ import shutil
 import subprocess
 import sys
 import threading
+import time
 import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 
@@ -20,10 +21,14 @@ if getattr(sys, "frozen", False):
     BASE = os.path.dirname(os.path.abspath(sys.executable))
     CAPTURE = os.path.join(BASE, "capture_proxy.exe" if IS_WIN else "capture_proxy")
     DECRYPT = os.path.join(BASE, "pcap_decrypt.exe" if IS_WIN else "pcap_decrypt")
+    UNIVERSAL = os.path.join(BASE, "universal.exe" if IS_WIN else "universal")
+    SIGN_SCRIPT = os.path.join(BASE, "sign_leaf.exe" if IS_WIN else "sign_leaf")
 else:
     BASE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     CAPTURE = os.path.join(BASE, "tools", "capture_proxy.py")
     DECRYPT = os.path.join(BASE, "tools", "pcap_decrypt.py")
+    UNIVERSAL = os.path.join(BASE, "tools", "universal.py")
+    SIGN_SCRIPT = os.path.join(BASE, "certs", "sign_leaf.py")
 
 RULES = os.path.join(BASE, "store_rules.json")
 KEY = os.path.join(BASE, "pki", "leaf.key.pem")
@@ -50,6 +55,10 @@ if FROZEN:
             if os.path.exists(_s):
                 os.makedirs(os.path.dirname(_dst), exist_ok=True)
                 shutil.copyfile(_s, _dst)
+    _certs_dst = os.path.join(BASE, "certs")
+    _certs_src = os.path.join(_src, "certs")
+    if not os.path.exists(_certs_dst) and os.path.exists(_certs_src):
+        shutil.copytree(_certs_src, _certs_dst)
 
 
 def _script(path):
@@ -108,9 +117,20 @@ def _run_internal(kind, argv, q, state, proc):
                     code = cp.main() or 0
                 finally:
                     cp.ps.Server.serve_forever = orig
-            else:
+            elif kind == "decrypt":
                 import pcap_decrypt as pd
                 code = pd.main() or 0
+            elif kind == "universal":
+                import universal as uv
+                uv._state["stop"] = state["stop"]
+                code = uv.main() or 0
+            elif kind == "sign":
+                import importlib
+                import sign_leaf
+                sign_leaf = importlib.reload(sign_leaf)
+                code = sign_leaf.main() or 0
+            else:
+                raise ValueError("未知任务类型: %s" % kind)
     except SystemExit as e:
         code = e.code if isinstance(e.code, int) else 0
     except Exception as e:
@@ -166,10 +186,13 @@ class App(tk.Tk):
                  bg=C_CARD, fg=C_MUTED, font=FONT).pack(anchor="w", padx=17, pady=(1, 7))
         self.lbl_state = tk.Label(head, text="抓包 已停止", bg="#FEE2E2", fg=C_ERR,
                                   font=(FONT[0], 10, "bold"), padx=9, pady=3)
-        self.lbl_state.place(relx=1.0, x=-104, y=17, anchor="ne")
+        self.lbl_state.place(relx=1.0, x=-194, y=17, anchor="ne")
         self.lbl_dec_state = tk.Label(head, text="解密 空闲", bg="#FEE2E2", fg=C_ERR,
                                       font=(FONT[0], 10, "bold"), padx=9, pady=3)
-        self.lbl_dec_state.place(relx=1.0, x=-14, y=17, anchor="ne")
+        self.lbl_dec_state.place(relx=1.0, x=-104, y=17, anchor="ne")
+        self.lbl_uni_state = tk.Label(head, text="代理 已停止", bg="#FEE2E2", fg=C_ERR,
+                                      font=(FONT[0], 10, "bold"), padx=9, pady=3)
+        self.lbl_uni_state.place(relx=1.0, x=-14, y=17, anchor="ne")
 
         # 配置区：左右两组，和参考版的上半部分一致
         top = ttk.Frame(self, padding=(12, 8, 12, 4))
@@ -217,6 +240,103 @@ class App(tk.Tk):
         ttk.Button(r2, text="打开输出", command=lambda: self.open_path(self.var_dec_out.get())).pack(
             side="left", fill="x", expand=True, padx=(5, 0))
 
+        # 第三组：万能 DNS / 代理 / 证书（参考版完整能力）
+        c3 = self.card(self, "③ 万能 DNS / 代理与证书",
+                       "任意域名解析、透明代理、自动签发 / 指定证书 / 弱证书链 / 纯隧道，含证书降级与链接替换。")
+        c3.pack(fill="x", padx=12, pady=(0, 4))
+        self.var_uni_out = tk.StringVar(value=os.path.join(BASE, "universal-out"))
+        self.var_dns_bind = tk.StringVar(value="0.0.0.0")
+        self.var_dns_port = tk.StringVar(value="53")
+        self.var_target4 = tk.StringVar(value="192.168.137.1")
+        self.var_target6 = tk.StringVar(value="")
+        self.var_ttl = tk.StringVar(value="60")
+        self.var_proxy_bind = tk.StringVar(value="0.0.0.0")
+        self.var_proxy_ports = tk.StringVar(value="80,443")
+        self.var_upstream_dns = tk.StringVar(value="223.5.5.5,114.114.114.114")
+        self.var_capture_limit = tk.StringVar(value="64")
+        self.var_cert_mode = tk.StringVar(value="auto")
+        self.var_cert_file = tk.StringVar(value=os.path.join(BASE, "pki", "chain.pem"))
+        self.var_key_file = tk.StringVar(value=KEY)
+        self.var_replace_rules = tk.StringVar(value=os.path.join(BASE, "replace-rules.txt"))
+        self.var_weak_domains = tk.StringVar(
+            value="prod-r-platform.z-onesoft.com,*.z-onesoft.com")
+        self.var_dns_tcp = tk.BooleanVar(value=True)
+        self.var_allow_weak = tk.BooleanVar(value=True)
+        self.var_force_tls12 = tk.BooleanVar(value=False)
+
+        def frow(parent, label, var, browse=None, combo=None, values=None):
+            row = ttk.Frame(parent)
+            row.pack(fill="x", pady=1)
+            ttk.Label(row, text=label, width=13).pack(side="left")
+            if combo:
+                ttk.Combobox(row, textvariable=var, values=values or [],
+                             state="readonly", width=20).pack(side="left", fill="x")
+            else:
+                ttk.Entry(row, textvariable=var).pack(side="left", fill="x", expand=True)
+            if browse:
+                ttk.Button(row, text="…", width=3, command=browse).pack(side="left", padx=(4, 0))
+
+        g3 = ttk.Frame(c3)
+        g3.pack(fill="x")
+        g3a = ttk.Frame(g3)
+        g3b = ttk.Frame(g3)
+        g3a.pack(side="left", fill="x", expand=True, padx=(0, 6))
+        g3b.pack(side="left", fill="x", expand=True, padx=(6, 0))
+        frow(g3a, "输出目录", self.var_uni_out)
+        frow(g3a, "DNS 监听", self.var_dns_bind)
+        frow(g3a, "DNS 端口", self.var_dns_port)
+        frow(g3a, "目标 IPv4", self.var_target4)
+        frow(g3a, "目标 IPv6", self.var_target6)
+        frow(g3a, "TTL", self.var_ttl)
+        frow(g3b, "代理监听", self.var_proxy_bind)
+        frow(g3b, "代理端口", self.var_proxy_ports)
+        frow(g3b, "回源 DNS", self.var_upstream_dns)
+        frow(g3b, "捕获 KB", self.var_capture_limit)
+        frow(g3b, "证书模式", self.var_cert_mode,
+             combo=True, values=["auto", "fixed", "none", "weak16"])
+        frow(g3b, "证书文件", self.var_cert_file, browse=self.browse_cert)
+        frow(g3b, "私钥文件", self.var_key_file, browse=self.browse_key)
+        frow(g3b, "替换规则", self.var_replace_rules, browse=self.browse_rules)
+
+        self.lbl_proxy_addr = ttk.Label(c3, style="Muted.TLabel",
+                                        text="客户端代理地址：—")
+        self.lbl_proxy_addr.pack(anchor="w", pady=(5, 0))
+        self.update_proxy_addr()
+
+        weak_names = self.weak_cert_names()
+        self.var_weak_cert = tk.StringVar(value=weak_names[0] if weak_names else "")
+        rw = ttk.Frame(c3)
+        rw.pack(fill="x", pady=(6, 0))
+        ttk.Label(rw, text="弱证书链", width=13).pack(side="left")
+        ttk.Combobox(rw, textvariable=self.var_weak_cert, values=weak_names,
+                     state="readonly", width=29).pack(side="left")
+        ttk.Button(rw, text="生成弱证书", command=self.gen_weak_cert).pack(
+            side="left", padx=(5, 0))
+        ttk.Label(rw, text="共 %d 张 / 8 把私钥" % len(weak_names),
+                  style="Muted.TLabel").pack(side="left", padx=(6, 0))
+        frow(c3, "SAN 域名", self.var_weak_domains)
+
+        opts = ttk.Frame(c3)
+        opts.pack(fill="x", pady=5)
+        ttk.Checkbutton(opts, text="DNS UDP+TCP", variable=self.var_dns_tcp).pack(side="left")
+        ttk.Checkbutton(opts, text="允许弱 TLS 1.0/1.1（证书降级）",
+                        variable=self.var_allow_weak).pack(side="left", padx=(8, 0))
+        ttk.Checkbutton(opts, text="强制 TLS1.2",
+                        variable=self.var_force_tls12).pack(side="left", padx=(8, 0))
+
+        ub = ttk.Frame(c3)
+        ub.pack(fill="x", pady=(4, 0))
+        self.btn_universal = ttk.Button(ub, text="启动万能 DNS/代理",
+                                        style="Primary.TButton",
+                                        command=self.toggle_universal)
+        self.btn_universal.pack(side="left", fill="x", expand=True)
+        ttk.Button(ub, text="根证书", command=self.show_root_cert).pack(
+            side="left", fill="x", expand=True, padx=(5, 0))
+        ttk.Button(ub, text="导出会话", command=self.export_universal_sessions).pack(
+            side="left", fill="x", expand=True, padx=(5, 0))
+        ttk.Button(ub, text="导出域名", command=self.export_universal_dns).pack(
+            side="left", fill="x", expand=True, padx=(5, 0))
+
         # 会话区：左侧列表（三个标签页）+ 右侧详情，和参考版的下半部分一致
         mid = ttk.Frame(self, padding=(12, 6))
         mid.pack(fill="both", expand=True)
@@ -244,14 +364,23 @@ class App(tk.Tk):
                                         [70, 130, 55, 130, 210, 55, 60, 65])
         fdec, self.tree_dec = make_tree(nb, ["流", "客户端", "服务端", "密码套件", "状态", "明文字节", "错误"],
                                         [45, 130, 130, 150, 70, 80, 60])
+        fdns, self.tree_dns = make_tree(nb, ["时间", "客户端", "查询域名", "类型", "应答"],
+                                        [95, 130, 220, 60, 130])
+        fdom, self.tree_dom = make_tree(nb, ["域名", "次数", "类型", "应答", "最近时间"],
+                                        [230, 55, 55, 130, 130])
         flog = ttk.Frame(nb)
         nb.add(fcap, text="抓包会话")
         nb.add(fdec, text="解密流水")
+        nb.add(fdns, text="DNS 查询")
+        nb.add(fdom, text="域名统计")
         nb.add(flog, text="运行日志")
         self.tree_cap.bind("<<TreeviewSelect>>", self.on_cap_select)
         self.tree_dec.bind("<<TreeviewSelect>>", self.on_dec_select)
+        self.tree_dom.bind("<<TreeviewSelect>>", self.on_dom_select)
         self.cap_rows = {}
         self.dec_rows = {}
+        self.dns_rows = {}
+        self.dom_rows = {}
 
         bar = ttk.Frame(flog)
         bar.pack(fill="x", pady=(0, 6))
@@ -300,9 +429,12 @@ class App(tk.Tk):
     def refresh_all(self):
         n_cap = self.refresh_capture()
         n_dec = self.refresh_decrypt()
-        self.lbl_counts.configure(text="会话 %d  |  TLS 流 %d  |  解密 %d" % (
-            n_cap, n_dec, sum(1 for r in self.dec_rows.values()
-                              if r.get("status") == "ok")))
+        n_q, n_dom = self.refresh_dns()
+        self.lbl_counts.configure(
+            text="抓包 %d  |  TLS 流 %d  |  解密 %d  |  DNS %d  |  域名 %d" % (
+                n_cap, n_dec, sum(1 for r in self.dec_rows.values()
+                                  if r.get("status") == "ok"), n_q, n_dom))
+        self.update_proxy_addr()
 
     def refresh_capture(self):
         self.cap_rows.clear()
@@ -431,6 +563,207 @@ class App(tk.Tk):
                 w.write("\n")
         messagebox.showinfo("完成", "已导出 %d 条会话：%s" % (n, p))
 
+    # ---------------------------------------------------------------- 万能服务
+    def weak_cert_names(self):
+        """16 张交叉签名弱中间证书（8 把私钥）。"""
+        d = os.path.join(BASE, "certs", "inter")
+        if os.path.isdir(d):
+            return sorted(f[:-4] for f in os.listdir(d) if f.endswith(".pem"))
+        return []
+
+    def update_proxy_addr(self):
+        ports = [p.strip() for p in self.var_proxy_ports.get().split(",") if p.strip()]
+        first = ports[0] if ports else "80"
+        bind = self.var_proxy_bind.get().strip() or "0.0.0.0"
+        direct = "443" if "443" in ports else (ports[1] if len(ports) > 1 else "443")
+        self.lbl_proxy_addr.configure(
+            text="客户端代理地址：http://%s:%s  |  HTTPS 直连：%s:%s" % (
+                bind, first, bind, direct))
+
+    def browse_cert(self):
+        p = filedialog.askopenfilename(title="选择证书",
+                                       filetypes=[("证书", "*.pem *.crt *.cer"), ("全部", "*.*")])
+        if p:
+            self.var_cert_file.set(p)
+
+    def toggle_universal(self):
+        if self.proc and self.proc.poll() is None and self.proc_kind == "universal":
+            self.proc.terminate()
+            self.write_log("[SYS] 正在停止万能 DNS/代理 ...", "SYS")
+            return
+        if not FROZEN and not os.path.exists(UNIVERSAL):
+            messagebox.showerror("错误", "找不到万能服务：%s" % UNIVERSAL)
+            return
+        out = self.var_uni_out.get().strip() or os.path.join(BASE, "universal-out")
+        try:
+            os.makedirs(out, exist_ok=True)
+        except Exception as e:
+            messagebox.showerror("错误", "无法创建输出目录：%s" % e)
+            return
+        argv = ["--out", out, "--dns-bind", self.var_dns_bind.get().strip(),
+                "--dns-port", self.var_dns_port.get().strip(),
+                "--target4", self.var_target4.get().strip(),
+                "--target6", self.var_target6.get().strip(),
+                "--ttl", self.var_ttl.get().strip(),
+                "--proxy-bind", self.var_proxy_bind.get().strip(),
+                "--proxy-ports", self.var_proxy_ports.get().strip(),
+                "--upstream-dns", self.var_upstream_dns.get().strip(),
+                "--cert-mode", self.var_cert_mode.get(),
+                "--cert-file", self.var_cert_file.get().strip(),
+                "--key-file", self.var_key_file.get().strip(),
+                "--replace-rules", self.var_replace_rules.get().strip(),
+                "--capture-limit", self.var_capture_limit.get().strip()]
+        if not self.var_dns_tcp.get():
+            argv.append("--no-tcp-dns")
+        if self.var_allow_weak.get():
+            argv.append("--allow-weak-tls")
+        if self.var_force_tls12.get():
+            argv.append("--force-tls12")
+        cmd = _script(UNIVERSAL) + argv
+        self.write_log("[SYS] 启动：%s" % " ".join(cmd), "SYS")
+        if self._spawn(cmd, "universal"):
+            self.btn_universal.configure(text="停止万能 DNS/代理")
+            self.lbl_uni_state.configure(text="代理 运行中", bg="#DCFCE7", fg="#166534")
+            self.update_proxy_addr()
+
+    def gen_weak_cert(self):
+        slug = self.var_weak_cert.get().strip()
+        if not slug:
+            messagebox.showerror("错误", "没有可选择的弱证书链。")
+            return
+        env = os.environ.copy()
+        env["MG4_INTER_SLUG"] = slug
+        env["MG4_LEAF_DOMAINS"] = self.var_weak_domains.get().strip()
+        # 冻结内部调用读的是当前进程环境，源码子进程读 env 副本
+        os.environ.update({"MG4_INTER_SLUG": slug,
+                           "MG4_LEAF_DOMAINS": env["MG4_LEAF_DOMAINS"]})
+        cmd = _script(SIGN_SCRIPT)
+        self.write_log("[SYS] 用弱证书链 %s 签发叶子证书 ..." % slug, "SYS")
+        if self._spawn(cmd, "sign", env):
+            self.var_cert_mode.set("fixed")
+            self.var_cert_file.set(os.path.join(BASE, "pki", "chain.pem"))
+            self.var_key_file.set(os.path.join(BASE, "pki", "leaf.key.pem"))
+            self.write_log("[SYS] 生成后请在证书模式选 fixed，并重启代理生效。", "SYS")
+
+    def show_root_cert(self):
+        p = os.path.join(self.var_uni_out.get().strip(), "wannengdns-ca.crt")
+        if not os.path.exists(p):
+            messagebox.showinfo("根证书", "auto 模式启动后生成：%s" % p)
+            return
+        messagebox.showinfo("根证书", "auto 模式根证书：\n%s\n\n安装到目标设备即可解密 HTTPS。" % p)
+
+    def export_universal_sessions(self):
+        p = filedialog.asksaveasfilename(title="导出万能代理会话",
+                                         defaultextension=".txt",
+                                         initialfile="万能代理会话.txt",
+                                         filetypes=[("文本文件", "*.txt")])
+        if not p:
+            return
+        src = os.path.join(self.var_uni_out.get().strip(), "proxy-sessions.jsonl")
+        if not os.path.exists(src):
+            messagebox.showinfo("提示", "当前还没有万能代理会话。")
+            return
+        n = 0
+        with open(p, "w", encoding="utf-8") as w:
+            for line in open(src, encoding="utf-8"):
+                try:
+                    r = json.loads(line)
+                except Exception:
+                    continue
+                n += 1
+                w.write("### #%s  %s  %s\n" % (n, r.get("client"),
+                        time.strftime("%H:%M:%S", time.localtime(r.get("ts", 0)))))
+                w.write("%s %s -> %s [%s]\n" % (r.get("method"), r.get("url"),
+                        r.get("status"), r.get("note")))
+                w.write("---- 请求 ----\n%s\n---- 响应 ----\n%s\n\n" % (
+                    r.get("request", ""), r.get("response", "")))
+        messagebox.showinfo("完成", "已导出 %d 条会话：%s" % (n, p))
+
+    def export_universal_dns(self):
+        import csv
+        p = filedialog.asksaveasfilename(title="导出域名统计", defaultextension=".csv",
+                                         initialfile="域名统计.csv",
+                                         filetypes=[("CSV", "*.csv"), ("文本文件", "*.txt")])
+        if not p:
+            return
+        src = os.path.join(self.var_uni_out.get().strip(), "dns-log.jsonl")
+        if not os.path.exists(src):
+            messagebox.showinfo("提示", "当前还没有 DNS 查询记录。")
+            return
+        agg = {}
+        for line in open(src, encoding="utf-8"):
+            try:
+                r = json.loads(line)
+            except Exception:
+                continue
+            d = r.get("domain", "")
+            v = agg.setdefault(d, {"count": 0, "type": r.get("type"), "answer": r.get("answer"),
+                                   "clients": set(), "last": 0})
+            v["count"] += 1
+            v["clients"].add(r.get("client", ""))
+            v["last"] = max(v["last"], r.get("ts", 0))
+        with open(p, "w", newline="", encoding="utf-8-sig") as w:
+            cw = csv.writer(w)
+            cw.writerow(["域名", "次数", "查询类型", "客户端数", "最近应答", "最近时间"])
+            for d, v in sorted(agg.items(), key=lambda x: -x[1]["count"]):
+                cw.writerow([d, v["count"], v["type"], len(v["clients"]), v["answer"],
+                             time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(v["last"]))])
+        messagebox.showinfo("完成", "已导出 %d 个域名：%s" % (len(agg), p))
+
+    def refresh_dns(self):
+        self.dns_rows.clear()
+        self.dom_rows.clear()
+        for tree in (self.tree_dns, self.tree_dom):
+            for i in tree.get_children():
+                tree.delete(i)
+        src = os.path.join(self.var_uni_out.get().strip(), "dns-log.jsonl")
+        if not os.path.exists(src):
+            return 0, 0
+        nq = 0
+        agg = {}
+        for line in open(src, encoding="utf-8"):
+            try:
+                r = json.loads(line)
+            except Exception:
+                continue
+            nq += 1
+            ts = time.strftime("%H:%M:%S", time.localtime(r.get("ts", 0)))
+            self.dns_rows["dns%05d" % nq] = r
+            self.tree_dns.insert("", "end", iid="dns%05d" % nq, values=(
+                ts, r.get("client", ""), r.get("domain", ""), r.get("type", ""),
+                r.get("answer", "")))
+            d = r.get("domain", "")
+            v = agg.setdefault(d, {"count": 0, "type": r.get("type"),
+                                   "answer": r.get("answer"), "clients": set(),
+                                   "last": 0, "records": []})
+            v["count"] += 1
+            v["clients"].add(r.get("client", ""))
+            v["last"] = max(v["last"], r.get("ts", 0))
+            v["records"].append(r)
+        for d, v in sorted(agg.items(), key=lambda x: -x[1]["count"]):
+            iid = "dom%05d" % len(self.dom_rows)
+            self.dom_rows[iid] = {"domain": d, **v}
+            self.tree_dom.insert("", "end", iid=iid, values=(
+                d, v["count"], v["type"], v["answer"],
+                time.strftime("%H:%M:%S", time.localtime(v["last"]))))
+        return nq, len(agg)
+
+    def on_dom_select(self, event=None):
+        sel = self.tree_dom.selection()
+        if not sel:
+            return
+        r = self.dom_rows.get(sel[0], {})
+        self.detail.delete("1.0", "end")
+        lines = ["域名：%s" % r.get("domain"),
+                 "查询次数：%s   类型：%s" % (r.get("count"), r.get("type")),
+                 "客户端数：%s   最近应答：%s" % (len(r.get("clients", ())), r.get("answer")),
+                 ""]
+        for x in r.get("records", [])[:200]:
+            lines.append("%s  %s  %s" % (
+                time.strftime("%H:%M:%S", time.localtime(x.get("ts", 0))),
+                x.get("client", ""), x.get("answer", "")))
+        self.detail.insert("1.0", "\n".join(lines))
+
     # ---------------------------------------------------------------- 文件选择
     def browse_rules(self):
         p = filedialog.askopenfilename(title="选择规则文件",
@@ -491,8 +824,11 @@ class App(tk.Tk):
                     if self.proc_kind == "capture":
                         self.btn_capture.configure(text="启动抓包")
                         self.lbl_state.configure(text="抓包 已停止", bg="#FEE2E2", fg=C_ERR)
-                    else:
+                    elif self.proc_kind == "decrypt":
                         self.lbl_dec_state.configure(text="解密 空闲", bg="#FEE2E2", fg=C_ERR)
+                    elif self.proc_kind == "universal":
+                        self.btn_universal.configure(text="启动万能 DNS/代理")
+                        self.lbl_uni_state.configure(text="代理 已停止", bg="#FEE2E2", fg=C_ERR)
                     self.write_log("[SYS] 子进程退出，返回码 %s" % item[1], "SYS")
                     self.proc = None
                     self.proc_kind = None

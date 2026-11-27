@@ -96,7 +96,7 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
-          pyinstaller --noconfirm --clean --onefile --windowed --name "MG4-Capture-GUI" --paths tools --hidden-import capture_proxy --hidden-import pcap_decrypt --hidden-import proxy_server --add-data "pki;pki" --add-data "store_rules.json;." --add-data "replace-rules.txt;." tools/capture_gui.py
+          pyinstaller --noconfirm --clean --onefile --windowed --name "MG4-Capture-GUI" --paths tools --paths certs --hidden-import capture_proxy --hidden-import pcap_decrypt --hidden-import proxy_server --hidden-import universal --hidden-import sign_leaf --add-data "pki;pki" --add-data "certs;certs" --add-data "store_rules.json;." --add-data "replace-rules.txt;." tools/capture_gui.py
 
       - name: Upload standalone exe
         uses: actions/upload-artifact@v4

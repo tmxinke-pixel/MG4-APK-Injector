@@ -52,7 +52,9 @@ python3 tools/capture_gui.py
 # Windows: 双击 run_capture_gui.bat，或打包后的 MG4-Capture-GUI.exe
 ```
 
-界面布局与参考版 WanNengDns 一致：顶部双配置区，下方会话列表 + 请求响应详情分栏（抓包会话 / 解密流水 / 运行日志三个标签页），底部状态栏显示会话数与运行状态。GUI 只是外壳，调用的仍是上面两个脚本。
+界面布局与参考版 WanNengDns 一致：顶部三组配置区（主动抓包 / 离线解密 / 万能 DNS 代理与证书），下方会话列表 + 请求响应详情分栏（抓包会话 / 解密流水 / DNS 查询 / 域名统计 / 运行日志五个标签页），底部状态栏显示会话数、DNS 查询数与运行状态。GUI 只是外壳，调用的仍是上面两个脚本。
+
+第三组配置区补齐了参考版全部能力：DNS 万能解析、代理监听与端口（界面实时显示客户端代理地址）、证书模式 `auto` / `fixed` / `none` / `weak16`、16 张弱中间证书选择、指定证书与私钥、允许弱 TLS 1.0/1.1（证书降级）、强制 TLS1.2、链接替换规则、会话与域名 CSV 导出。选中 `weak16` 时先选证书链并填 SAN 域名，点「生成弱证书」会重签 `pki/chain.pem`，再把证书模式切到 `fixed` 重启代理。
 
 GitHub Actions 的 `MG4-Capture-GUI-Single` 产物是**单文件 exe**：内置 `capture_proxy` / `pcap_decrypt` / `proxy_server` 模块和默认 `pki`、`store_rules.json`，首次启动会把这些资源释放到 exe 同目录，不依赖同目录的其他 exe。
 

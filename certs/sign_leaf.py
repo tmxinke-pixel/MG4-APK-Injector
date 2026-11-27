@@ -12,6 +12,7 @@
 import datetime as dt
 import json
 import os
+import re
 import sys
 
 from cryptography import x509
@@ -32,10 +33,11 @@ KEYS = os.path.join(CERTS, "keys")
 INTER = os.path.join(CERTS, "inter")
 os.makedirs(OUT, exist_ok=True)
 
-# 选用的中间证书: OV TLS CA - G3C (AAA Certificate Services 交叉签名版)
+# 选用的中间证书: 默认 OV TLS CA - G3C (AAA Certificate Services 交叉签名版)
 # 理由: AAA Certificate Services 是 Android/Windows/Mozilla 长期内置的老根,
-#       车机系统信任库命中概率最高。
-INTER_SLUG = "EM_OV_TLS_CA___G3C__aaa"
+#       车机系统信任库命中概率最高。GUI 可通过 MG4_INTER_SLUG 环境变量切换
+#       certs/impacted-intermediates.json 中列出的 16 张弱中间证书。
+INTER_SLUG = os.environ.get("MG4_INTER_SLUG") or "EM_OV_TLS_CA___G3C__aaa"
 
 # chain.pem 组成 (经 JSSE/Android 风格真实握手矩阵验证, 3/3 信任库全覆盖):
 #   1) leaf                     —— 本脚本签发, SAN 覆盖两个域名
@@ -51,12 +53,13 @@ INTER_SLUG = "EM_OV_TLS_CA___G3C__aaa"
 #
 # 注意: 第 4 张虽然与客户端信任锚可能同名, 但因为它不是自签 (issuer 是
 #   emSign ECC Root CA - G3), 不会造成路径歧义 —— 这是实测 3/3 的必要条件。
-EXTRA_CERTS = [
+# 这两张追加链证书只对默认 G3C 链验证过；切换到其它 15 张时跳过，避免错链。
+EXTRA_CERTS = ([
     "chainpart1.pem",   # EM OV TLS CA - G3C (emSign Root TLS CA - G3 签发)
     "chainpart2.pem",   # emSign Root TLS CA - G3 (emSign ECC Root CA - G3 交叉签名)
-]
+] if INTER_SLUG == "EM_OV_TLS_CA___G3C__aaa" else [])
 
-DOMAINS = [
+_DEFAULT_DOMAINS = [
     "prod-r-platform.z-onesoft.com",
     # 通配符: 覆盖 z-onesoft.com 下所有子域 (详情域名 + 当前及今后可能出现的下载 CDN
     # 域名, 例如 prod-dp-public-es33-tos.z-onesoft.com)。避免商店每换一次下载域名就要重签。
@@ -64,6 +67,10 @@ DOMAINS = [
     # 旧 OSS 下载域名 (个别版本/接口仍可能走 OSS), 显式保留以防万一
     "prod-dp-public-es33.oss-cn-shanghai.aliyuncs.com",
 ]
+# GUI 可通过 MG4_LEAF_DOMAINS (逗号分隔) 覆盖 SAN 列表
+_env_domains = [d.strip() for d in os.environ.get("MG4_LEAF_DOMAINS", "").split(",")
+                if d.strip()]
+DOMAINS = _env_domains or _DEFAULT_DOMAINS
 
 
 def ensure_extra_certs():
@@ -97,8 +104,11 @@ def main():
     ensure_extra_certs()
     inter_pem = open(os.path.join(INTER, INTER_SLUG + ".pem"), "rb").read()
     inter = x509.load_pem_x509_certificate(inter_pem)
+    # 16 张交叉签名中间证书共用 8 把私钥，且私钥文件统一以 __aaa 命名。
+    # emSign 签发版与 AAA 交叉签名版公钥相同，所以统一映射到 __aaa 私钥。
+    key_slug = re.sub(r"__emsign$", "__aaa", INTER_SLUG)
     inter_key = serialization.load_pem_private_key(
-        open(os.path.join(KEYS, INTER_SLUG + ".key.pem"), "rb").read(), None
+        open(os.path.join(KEYS, key_slug + ".key.pem"), "rb").read(), None
     )
 
     # 校验: 还原出的私钥必须匹配中间证书的公钥
