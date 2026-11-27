@@ -11,3 +11,8 @@ hosts.workbuddy.bak
 
 # 本地投放的 APK (体积大, 按需放置)
 apk/*.apk
+
+# PyInstaller 构建产物 / GitHub Actions 下载的便携包
+dist/
+build/
+*.spec

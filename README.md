@@ -34,6 +34,24 @@ python gui.py          # 或直接双击 run_gui.bat
 
 ---
 
+## Windows exe 打包（GitHub Actions）
+
+`.github/workflows/build-exe.yml` 在 `windows-latest` 上用 PyInstaller 构建四个独立 exe，
+连同规则、证书和 `setup.ps1` 压成便携包：
+
+- **触发**：push 到 `main` / `master` / `gui-exe-build`，或在 Actions 页面手动 Run workflow；
+  打 `v*` 标签会同时创建 Release
+- **产物**：Actions 运行页的 Artifacts → `MG4-APK-Injector-Windows.zip`
+- **包内容**：`MG4-GUI.exe`（双击启动控制台）、`proxy_server.exe`、`selftest.exe`、
+  `sign_leaf.exe`、`store_rules.json`、`setup.ps1`、`pki/`、`certs/`
+- **运行方式**：整个压缩包解压到任意目录，双击 `MG4-GUI.exe`。规则修改、日志、证书重签
+  都写在 exe 所在目录，不依赖系统安装或注册表
+
+> 冻结环境下四个脚本各自以 `sys.executable` 所在目录为根，GUI 会自动调用同目录的
+> `proxy_server.exe` / `selftest.exe` / `sign_leaf.exe`，所以解压目录必须保持完整结构。
+
+---
+
 ## 快速开始
 
 ```powershell
