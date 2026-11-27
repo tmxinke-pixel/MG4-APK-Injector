@@ -10,6 +10,30 @@
 
 ---
 
+## 图形界面（推荐）
+
+零额外依赖（只用 Python 标准库 tkinter）：
+
+```powershell
+python gui.py          # 或直接双击 run_gui.bat
+```
+
+界面把原来的命令行流程整合到一个窗口：
+
+| 区域 | 能做什么 |
+|---|---|
+| ① 目标 APK | 文件选择器选 APK，自动换算 KB/MB，一键写回 `store_rules.json` 的 `apk_path` / `apk_size` / 全部 `serve[].file` |
+| ② 商店展示信息 | 应用名 / 包名 / `appActualSize` / `appDisplaySize` 同步改写并保存 |
+| ③ 代理与网络 | 网关 IP、监听端口、回源 DNS 可改；「启动/停止代理」按钮带运行计时与状态灯；「运行自检」代跑 `selftest.py` |
+| ④ 环境准备 | 环境体检 / 一键配置（hosts + 防火墙，自动弹 UAC）/ 还原 hosts / 重签证书 |
+| 右侧日志 | 实时彩色日志（ERROR 红 / WARN 黄 / serve 蓝 / patch 绿），支持清空、复制、另存 |
+
+操作步骤：先点「环境体检 / 一键配置」→ 选 APK 并保存规则 → Windows 开移动热点、车机连上 → 点「启动代理」→ 车机清除商店数据后进详情页安装。
+
+命令行方式（`python proxy_server.py`）完全保留，GUI 只是外壳，不改动代理逻辑。
+
+---
+
 ## 快速开始
 
 ```powershell

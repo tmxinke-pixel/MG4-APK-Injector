@@ -17,7 +17,10 @@ import socket
 import ssl
 import sys
 
-BASE = os.path.dirname(os.path.abspath(__file__))
+# 冻结为 selftest.exe 时，配置/证书/fixture 都在 exe 所在目录
+BASE = (os.path.dirname(os.path.abspath(sys.executable))
+        if getattr(sys, "frozen", False)
+        else os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, BASE)
 from proxy_server import set_path, get_path  # noqa: E402
 
@@ -34,8 +37,8 @@ def _resolve(p):
 
 
 CHAIN = os.path.join(BASE, "pki", "chain.pem")
-GATEWAY = "192.168.137.1"
-PORT = 443
+GATEWAY = os.environ.get("PROXY_GATEWAY", "192.168.137.1")
+PORT = int(os.environ.get("PROXY_PORT", "443"))
 APK_SIZE = RULES["apk_size"]
 APK_PATH = _resolve(RULES["apk_path"])
 

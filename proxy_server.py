@@ -29,7 +29,11 @@ import sys
 import threading
 import time
 
-BASE = os.path.dirname(os.path.abspath(__file__))
+# PyInstaller onefile 下 __file__ 指向临时解包目录；规则/证书/日志必须
+# 落在 exe 所在目录，所以冻结时以 sys.executable 定位包根目录。
+BASE = (os.path.dirname(os.path.abspath(sys.executable))
+        if getattr(sys, "frozen", False)
+        else os.path.dirname(os.path.abspath(__file__)))
 CONFIG_PATH = os.path.join(BASE, "store_rules.json")
 CHAIN_PATH = os.path.join(BASE, "pki", "chain.pem")
 KEY_PATH = os.path.join(BASE, "pki", "leaf.key.pem")

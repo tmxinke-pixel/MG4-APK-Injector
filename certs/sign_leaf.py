@@ -12,17 +12,24 @@
 import datetime as dt
 import json
 import os
+import sys
 
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec, padding, rsa
 from cryptography.x509.oid import NameOID
 
-HERE = os.path.dirname(os.path.abspath(__file__))
-CERTS = os.path.abspath(os.path.join(HERE, "..", "certs"))
+if getattr(sys, "frozen", False):
+    # 打包后 sign_leaf.exe 位于发行包根目录，certs/ 与 pki/ 是它的同级目录
+    HERE = os.path.dirname(os.path.abspath(sys.executable))
+    CERTS = os.path.join(HERE, "certs")
+    OUT = os.path.join(HERE, "pki")
+else:
+    HERE = os.path.dirname(os.path.abspath(__file__))
+    CERTS = os.path.abspath(os.path.join(HERE, "..", "certs"))
+    OUT = os.path.abspath(os.path.join(HERE, "..", "pki"))
 KEYS = os.path.join(CERTS, "keys")
 INTER = os.path.join(CERTS, "inter")
-OUT = os.path.abspath(os.path.join(HERE, "..", "pki"))
 os.makedirs(OUT, exist_ok=True)
 
 # 选用的中间证书: OV TLS CA - G3C (AAA Certificate Services 交叉签名版)
