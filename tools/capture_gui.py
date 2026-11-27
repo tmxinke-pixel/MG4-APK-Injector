@@ -145,8 +145,9 @@ def _run_internal(kind, argv, q, state, proc):
 class App(tk.Tk):
     def __init__(self):
         super().__init__()
-        self.title("TLS 明文抓包控制台")
-        self.geometry("980x680")
+        self.title("万能 DNS + 万能代理 · TLS 明文抓包控制台")
+        self.geometry("1180x820")
+        self.minsize(1040, 720)
         self.configure(bg=C_BG)
         self.q = queue.Queue()
         self.proc = None
@@ -176,74 +177,42 @@ class App(tk.Tk):
                       wraplength=520, justify="left").pack(anchor="w", pady=(2, 8))
         return f
 
+    def _make_text(self, parent):
+        box = ttk.Frame(parent)
+        box.pack(fill="both", expand=True)
+        t = tk.Text(box, bg="#FFFFFF", fg=C_INK, insertbackground=C_INK,
+                    font=("Menlo", 11) if not IS_WIN else ("Consolas", 10),
+                    wrap="none", relief="flat", padx=8, pady=8,
+                    highlightthickness=1, highlightbackground="#D8DEE6")
+        t.tag_config("INFO", foreground=C_INK)
+        t.tag_config("SYS", foreground=C_ACCENT)
+        t.tag_config("WARN", foreground=C_WARN)
+        t.tag_config("ERROR", foreground=C_ERR)
+        sb = ttk.Scrollbar(box, command=t.yview)
+        t.configure(yscrollcommand=sb.set)
+        t.pack(side="left", fill="both", expand=True)
+        sb.pack(side="right", fill="y")
+        return t
+
     def _build_ui(self):
-        # 顶部：标题 + 运行状态（与万能 DNS 参考版一致）
-        head = tk.Frame(self, bg=C_CARD, height=64)
+        # ── 顶部标题栏（参考版：标题 + 版本 + 双状态灯）─────────────
+        head = tk.Frame(self, bg=C_CARD)
         head.pack(fill="x", side="top")
-        tk.Label(head, text="TLS 明文抓包 + 会话分析", bg=C_CARD, fg=C_INK,
-                 font=(FONT[0], 15, "bold")).pack(anchor="w", padx=16, pady=(9, 0))
-        tk.Label(head, text="主动 MITM 抓包 / 离线 pcap 解密  ·  会话列表与请求响应全文",
-                 bg=C_CARD, fg=C_MUTED, font=FONT).pack(anchor="w", padx=17, pady=(1, 7))
+        tk.Label(head, text="万能 DNS + 万能代理", bg=C_CARD, fg=C_INK,
+                 font=(FONT[0], 16, "bold")).pack(anchor="w", padx=14, pady=(8, 0))
+        tk.Label(head, text="TLS 明文抓包 · 证书降级 · 16 张交叉签名弱证书 · 会话 / 域名统计",
+                 bg=C_CARD, fg=C_MUTED, font=FONT).pack(anchor="w", padx=15, pady=(0, 8))
         self.lbl_state = tk.Label(head, text="抓包 已停止", bg="#FEE2E2", fg=C_ERR,
-                                  font=(FONT[0], 10, "bold"), padx=9, pady=3)
-        self.lbl_state.place(relx=1.0, x=-194, y=17, anchor="ne")
+                                  font=(FONT[0], 9, "bold"), padx=9, pady=3)
+        self.lbl_state.place(relx=1.0, x=-14, y=18, anchor="ne")
         self.lbl_dec_state = tk.Label(head, text="解密 空闲", bg="#FEE2E2", fg=C_ERR,
-                                      font=(FONT[0], 10, "bold"), padx=9, pady=3)
-        self.lbl_dec_state.place(relx=1.0, x=-104, y=17, anchor="ne")
+                                      font=(FONT[0], 9, "bold"), padx=9, pady=3)
+        self.lbl_dec_state.place(relx=1.0, x=-104, y=18, anchor="ne")
         self.lbl_uni_state = tk.Label(head, text="代理 已停止", bg="#FEE2E2", fg=C_ERR,
-                                      font=(FONT[0], 10, "bold"), padx=9, pady=3)
-        self.lbl_uni_state.place(relx=1.0, x=-14, y=17, anchor="ne")
+                                      font=(FONT[0], 9, "bold"), padx=9, pady=3)
+        self.lbl_uni_state.place(relx=1.0, x=-196, y=18, anchor="ne")
 
-        # 配置区：左右两组，和参考版的上半部分一致
-        top = ttk.Frame(self, padding=(12, 8, 12, 4))
-        top.pack(fill="x")
-        c1 = self.card(top, "① 主动抓包", "车机流量经过代理时应用层天然是明文，落盘完整请求/响应。")
-        c1.pack(side="left", fill="x", expand=True, padx=(0, 5))
-        c2 = self.card(top, "② 离线解密 pcap", "用 RSA 私钥还原会话密钥，导出 sslkey.log 与双向明文。")
-        c2.pack(side="left", fill="x", expand=True, padx=(5, 0))
-
-        self.var_out = tk.StringVar(value=os.path.join(BASE, "capture"))
-        self.var_gw = tk.StringVar(value="192.168.137.1")
-        self.var_port = tk.StringVar(value="443")
-        self.var_rules = tk.StringVar(value=RULES)
-        self.var_pcap = tk.StringVar()
-        self.var_key = tk.StringVar(value=KEY)
-        self.var_dec_out = tk.StringVar(value=os.path.join(BASE, "decrypted"))
-
-        def fields(parent, items):
-            for label, var, browse in items:
-                row = ttk.Frame(parent)
-                row.pack(fill="x", pady=2)
-                ttk.Label(row, text=label, width=11).pack(side="left")
-                ttk.Entry(row, textvariable=var).pack(side="left", fill="x", expand=True)
-                if browse:
-                    ttk.Button(row, text="…", width=3, command=browse).pack(
-                        side="left", padx=(4, 0))
-
-        fields(c1, [("输出目录", self.var_out, None), ("网关 IP", self.var_gw, None),
-                    ("端口", self.var_port, None), ("规则文件", self.var_rules, self.browse_rules)])
-        fields(c2, [("pcap 文件", self.var_pcap, self.browse_pcap),
-                    ("私钥文件", self.var_key, self.browse_key),
-                    ("输出目录", self.var_dec_out, None)])
-
-        r1 = ttk.Frame(c1)
-        r1.pack(fill="x", pady=(8, 0))
-        self.btn_capture = ttk.Button(r1, text="启动抓包", style="Primary.TButton",
-                                      command=self.toggle_capture)
-        self.btn_capture.pack(side="left", fill="x", expand=True)
-        ttk.Button(r1, text="打开输出", command=lambda: self.open_path(self.var_out.get())).pack(
-            side="left", fill="x", expand=True, padx=(5, 0))
-        r2 = ttk.Frame(c2)
-        r2.pack(fill="x", pady=(8, 0))
-        ttk.Button(r2, text="解密 pcap", style="Primary.TButton",
-                   command=self.run_decrypt).pack(side="left", fill="x", expand=True)
-        ttk.Button(r2, text="打开输出", command=lambda: self.open_path(self.var_dec_out.get())).pack(
-            side="left", fill="x", expand=True, padx=(5, 0))
-
-        # 第三组：万能 DNS / 代理 / 证书（参考版完整能力）
-        c3 = self.card(self, "③ 万能 DNS / 代理与证书",
-                       "任意域名解析、透明代理、自动签发 / 指定证书 / 弱证书链 / 纯隧道，含证书降级与链接替换。")
-        c3.pack(fill="x", padx=12, pady=(0, 4))
+        # ── 变量默认值（与参考版一致）──────────────────────────────
         self.var_uni_out = tk.StringVar(value=os.path.join(BASE, "universal-out"))
         self.var_dns_bind = tk.StringVar(value="0.0.0.0")
         self.var_dns_port = tk.StringVar(value="53")
@@ -254,126 +223,179 @@ class App(tk.Tk):
         self.var_proxy_ports = tk.StringVar(value="80,443")
         self.var_upstream_dns = tk.StringVar(value="223.5.5.5,114.114.114.114")
         self.var_capture_limit = tk.StringVar(value="64")
-        self.var_cert_mode = tk.StringVar(value="auto")
+        self.var_cert_mode = tk.StringVar(value="自动签发（推荐）")
         self.var_cert_file = tk.StringVar(value=os.path.join(BASE, "pki", "chain.pem"))
         self.var_key_file = tk.StringVar(value=KEY)
         self.var_replace_rules = tk.StringVar(value=os.path.join(BASE, "replace-rules.txt"))
         self.var_weak_domains = tk.StringVar(
             value="prod-r-platform.z-onesoft.com,*.z-onesoft.com")
         self.var_dns_tcp = tk.BooleanVar(value=True)
+        self.var_dns_log = tk.BooleanVar(value=True)
         self.var_allow_weak = tk.BooleanVar(value=True)
         self.var_force_tls12 = tk.BooleanVar(value=False)
+        self.var_out = tk.StringVar(value=os.path.join(BASE, "capture"))
+        self.var_gw = tk.StringVar(value="192.168.137.1")
+        self.var_port = tk.StringVar(value="443")
+        self.var_rules = tk.StringVar(value=RULES)
+        self.var_pcap = tk.StringVar()
+        self.var_key = tk.StringVar(value=KEY)
+        self.var_dec_out = tk.StringVar(value=os.path.join(BASE, "decrypted"))
 
-        def frow(parent, label, var, browse=None, combo=None, values=None):
-            row = ttk.Frame(parent)
-            row.pack(fill="x", pady=1)
-            ttk.Label(row, text=label, width=13).pack(side="left")
-            if combo:
-                ttk.Combobox(row, textvariable=var, values=values or [],
-                             state="readonly", width=20).pack(side="left", fill="x")
-            else:
-                ttk.Entry(row, textvariable=var).pack(side="left", fill="x", expand=True)
-            if browse:
-                ttk.Button(row, text="…", width=3, command=browse).pack(side="left", padx=(4, 0))
+        # ── 配置区：左 DNS 服务器 / 右 代理与证书 ─────────────────
+        cfg = ttk.Frame(self, padding=(10, 6, 10, 2))
+        cfg.pack(fill="x")
+        gdns = ttk.LabelFrame(cfg, text=" DNS 服务器 ", padding=(9, 5))
+        gprx = ttk.LabelFrame(cfg, text=" 代理 / 证书 ", padding=(9, 5))
+        gdns.pack(side="left", fill="both", expand=True, padx=(0, 5))
+        gprx.pack(side="left", fill="both", expand=True, padx=(5, 0))
 
-        g3 = ttk.Frame(c3)
-        g3.pack(fill="x")
-        g3a = ttk.Frame(g3)
-        g3b = ttk.Frame(g3)
-        g3a.pack(side="left", fill="x", expand=True, padx=(0, 6))
-        g3b.pack(side="left", fill="x", expand=True, padx=(6, 0))
-        frow(g3a, "输出目录", self.var_uni_out)
-        frow(g3a, "DNS 监听", self.var_dns_bind)
-        frow(g3a, "DNS 端口", self.var_dns_port)
-        frow(g3a, "目标 IPv4", self.var_target4)
-        frow(g3a, "目标 IPv6", self.var_target6)
-        frow(g3a, "TTL", self.var_ttl)
-        frow(g3b, "代理监听", self.var_proxy_bind)
-        frow(g3b, "代理端口", self.var_proxy_ports)
-        frow(g3b, "回源 DNS", self.var_upstream_dns)
-        frow(g3b, "捕获 KB", self.var_capture_limit)
-        frow(g3b, "证书模式", self.var_cert_mode,
-             combo=True, values=["auto", "fixed", "none", "weak16"])
-        frow(g3b, "证书文件", self.var_cert_file, browse=self.browse_cert)
-        frow(g3b, "私钥文件", self.var_key_file, browse=self.browse_key)
-        frow(g3b, "替换规则", self.var_replace_rules, browse=self.browse_rules)
+        def pair(parent, row, l1, v1, l2=None, v2=None, w1=8):
+            ttk.Label(parent, text=l1, width=w1).grid(row=row, column=0, sticky="w", pady=2)
+            ttk.Entry(parent, textvariable=v1).grid(row=row, column=1, sticky="ew", pady=2)
+            if l2 is not None:
+                ttk.Label(parent, text=l2, width=10).grid(
+                    row=row, column=2, sticky="w", padx=(8, 0), pady=2)
+                ttk.Entry(parent, textvariable=v2).grid(row=row, column=3, sticky="ew", pady=2)
+            parent.columnconfigure(1, weight=3)
+            parent.columnconfigure(3, weight=2)
 
-        self.lbl_proxy_addr = ttk.Label(c3, style="Muted.TLabel",
-                                        text="客户端代理地址：—")
-        self.lbl_proxy_addr.pack(anchor="w", pady=(5, 0))
-        self.update_proxy_addr()
+        pair(gdns, 0, "监听地址", self.var_dns_bind, "端口", self.var_dns_port)
+        pair(gdns, 1, "目标 IPv4", self.var_target4, "目标 IPv6", self.var_target6)
+        pair(gdns, 2, "TTL", self.var_ttl, "输出目录", self.var_uni_out)
+        chk = ttk.Frame(gdns)
+        chk.grid(row=3, column=0, columnspan=4, sticky="w", pady=(5, 0))
+        ttk.Checkbutton(chk, text="同时监听 TCP", variable=self.var_dns_tcp).pack(side="left")
+        ttk.Checkbutton(chk, text="写入日志文件", variable=self.var_dns_log).pack(
+            side="left", padx=(12, 0))
+        ttk.Label(gdns, text="任意域名统一应答到「目标 IPv4」，IPv6 留空则 AAAA 返回空应答。",
+                  style="Muted.TLabel").grid(row=4, column=0, columnspan=4, sticky="w",
+                                             pady=(4, 0))
+
+        pair(gprx, 0, "代理监听", self.var_proxy_bind, "代理端口", self.var_proxy_ports)
+        ttk.Label(gprx, text="证书模式", width=8).grid(row=1, column=0, sticky="w", pady=2)
+        ttk.Combobox(gprx, textvariable=self.var_cert_mode, state="readonly", width=18,
+                     values=["自动签发（推荐）", "指定证书", "16 张弱证书链", "不解密（纯隧道）"]
+                     ).grid(row=1, column=1, sticky="ew", pady=2)
+        ttk.Label(gprx, text="上游 DNS", width=10).grid(row=1, column=2, sticky="w",
+                                                        padx=(8, 0), pady=2)
+        ttk.Entry(gprx, textvariable=self.var_upstream_dns).grid(row=1, column=3, sticky="ew", pady=2)
+        gprx.columnconfigure(1, weight=3)
+        gprx.columnconfigure(3, weight=2)
+
+        for row, label, var, cmd in ((2, "证书文件", self.var_cert_file, self.browse_cert),
+                                     (3, "私钥文件", self.var_key_file, self.browse_key),
+                                     (5, "SAN 域名", self.var_weak_domains, None)):
+            ttk.Label(gprx, text=label, width=8).grid(row=row, column=0, sticky="w", pady=2)
+            ttk.Entry(gprx, textvariable=var).grid(row=row, column=1, columnspan=2,
+                                                   sticky="ew", pady=2)
+            if cmd:
+                ttk.Button(gprx, text="…", width=3, command=cmd).grid(
+                    row=row, column=3, sticky="w", padx=(6, 0))
 
         weak_names = self.weak_cert_names()
         self.var_weak_cert = tk.StringVar(value=weak_names[0] if weak_names else "")
-        rw = ttk.Frame(c3)
-        rw.pack(fill="x", pady=(6, 0))
-        ttk.Label(rw, text="弱证书链", width=13).pack(side="left")
-        ttk.Combobox(rw, textvariable=self.var_weak_cert, values=weak_names,
-                     state="readonly", width=29).pack(side="left")
-        ttk.Button(rw, text="生成弱证书", command=self.gen_weak_cert).pack(
+        ttk.Label(gprx, text="弱证书链", width=8).grid(row=4, column=0, sticky="w", pady=2)
+        ttk.Combobox(gprx, textvariable=self.var_weak_cert, values=weak_names,
+                     state="readonly", width=28).grid(row=4, column=1, columnspan=2,
+                                                      sticky="ew", pady=2)
+        ttk.Button(gprx, text="生成弱证书", command=self.gen_weak_cert).grid(
+            row=4, column=3, sticky="w", padx=(6, 0))
+
+        chk2 = ttk.Frame(gprx)
+        chk2.grid(row=6, column=0, columnspan=4, sticky="w", pady=(5, 0))
+        ttk.Checkbutton(chk2, text="允许弱 TLS 1.0/1.1（证书降级）",
+                        variable=self.var_allow_weak).pack(side="left")
+        ttk.Checkbutton(chk2, text="强制 TLS1.2", variable=self.var_force_tls12).pack(
+            side="left", padx=(10, 0))
+        ttk.Label(chk2, text="捕获", style="Muted.TLabel").pack(side="left", padx=(10, 2))
+        ttk.Entry(chk2, textvariable=self.var_capture_limit, width=5).pack(side="left")
+        ttk.Label(chk2, text="KB/条", style="Muted.TLabel").pack(side="left")
+
+        self.lbl_proxy_addr = ttk.Label(gprx, style="Muted.TLabel", text="客户端代理地址：—")
+        self.lbl_proxy_addr.grid(row=7, column=0, columnspan=4, sticky="w", pady=(5, 0))
+        self.update_proxy_addr()
+
+        # ── 操作区 ────────────────────────────────────────────────
+        tools = ttk.Frame(self, padding=(10, 4, 10, 2))
+        tools.pack(fill="x")
+        self.btn_universal = ttk.Button(tools, text="▶ 启动 DNS / 代理",
+                                        style="Primary.TButton", command=self.toggle_universal)
+        self.btn_universal.pack(side="left")
+        ttk.Button(tools, text="根证书", command=self.show_root_cert).pack(
             side="left", padx=(5, 0))
-        ttk.Label(rw, text="共 %d 张 / 8 把私钥" % len(weak_names),
-                  style="Muted.TLabel").pack(side="left", padx=(6, 0))
-        frow(c3, "SAN 域名", self.var_weak_domains)
+        ttk.Button(tools, text="导出会话", command=self.export_universal_sessions).pack(
+            side="left", padx=(5, 0))
+        ttk.Button(tools, text="导出域名", command=self.export_universal_dns).pack(
+            side="left", padx=(5, 0))
+        ttk.Separator(tools, orient="vertical").pack(side="left", fill="y", padx=8)
+        self.btn_capture = ttk.Button(tools, text="▶ 抓包", command=self.toggle_capture)
+        self.btn_capture.pack(side="left")
+        ttk.Button(tools, text="规则…", command=self.browse_rules).pack(side="left", padx=(5, 0))
+        ttk.Button(tools, text="打开输出", command=lambda: self.open_path(
+            self.var_out.get())).pack(side="left", padx=(5, 0))
+        ttk.Separator(tools, orient="vertical").pack(side="left", fill="y", padx=8)
+        ttk.Button(tools, text="pcap…", command=self.browse_pcap).pack(side="left")
+        ttk.Button(tools, text="解密 pcap", command=self.run_decrypt).pack(side="left", padx=(5, 0))
 
-        opts = ttk.Frame(c3)
-        opts.pack(fill="x", pady=5)
-        ttk.Checkbutton(opts, text="DNS UDP+TCP", variable=self.var_dns_tcp).pack(side="left")
-        ttk.Checkbutton(opts, text="允许弱 TLS 1.0/1.1（证书降级）",
-                        variable=self.var_allow_weak).pack(side="left", padx=(8, 0))
-        ttk.Checkbutton(opts, text="强制 TLS1.2",
-                        variable=self.var_force_tls12).pack(side="left", padx=(8, 0))
+        # ── 状态栏 ────────────────────────────────────────────────
+        sb = tk.Frame(self, bg=C_CARD, height=26)
+        sb.pack(fill="x", side="bottom")
+        self.lbl_counts = tk.Label(sb, text="查询 0  |  唯一域名 0  |  会话 0  |  TLS 流 0  |  解密 0",
+                                   bg=C_CARD, fg=C_MUTED, font=(FONT[0], 9))
+        self.lbl_counts.pack(side="left", padx=12, pady=4)
+        tk.Label(sb, text="作者 90apt.com  ·  万能 DNS + 万能代理  版本 1.0.0",
+                 bg=C_CARD, fg=C_MUTED, font=(FONT[0], 9)).pack(side="right", padx=12)
+        ttk.Button(sb, text="关于", command=self.show_about).pack(side="right", padx=(0, 4))
+        ttk.Button(sb, text="刷新", command=self.refresh_all).pack(side="right", padx=(0, 6))
+        ttk.Button(sb, text="清空日志", command=self.clear_log).pack(side="right", padx=(0, 4))
+        ttk.Button(sb, text="复制日志", command=self.copy_log).pack(side="right", padx=(0, 4))
 
-        ub = ttk.Frame(c3)
-        ub.pack(fill="x", pady=(4, 0))
-        self.btn_universal = ttk.Button(ub, text="启动万能 DNS/代理",
-                                        style="Primary.TButton",
-                                        command=self.toggle_universal)
-        self.btn_universal.pack(side="left", fill="x", expand=True)
-        ttk.Button(ub, text="根证书", command=self.show_root_cert).pack(
-            side="left", fill="x", expand=True, padx=(5, 0))
-        ttk.Button(ub, text="导出会话", command=self.export_universal_sessions).pack(
-            side="left", fill="x", expand=True, padx=(5, 0))
-        ttk.Button(ub, text="导出域名", command=self.export_universal_dns).pack(
-            side="left", fill="x", expand=True, padx=(5, 0))
+        # ── 主体：上「会话列表 | 请求 / 响应详情」，下「日志」────────
+        body = ttk.Frame(self, padding=(10, 2, 10, 6))
+        body.pack(fill="both", expand=True)
+        vpane = ttk.PanedWindow(body, orient="vertical")
+        vpane.pack(fill="both", expand=True)
+        upper = ttk.Frame(vpane)
+        lower = ttk.Frame(vpane)
+        vpane.add(upper, weight=4)
+        vpane.add(lower, weight=2)
 
-        # 会话区：左侧列表（三个标签页）+ 右侧详情，和参考版的下半部分一致
-        mid = ttk.Frame(self, padding=(12, 6))
-        mid.pack(fill="both", expand=True)
-        pane = ttk.PanedWindow(mid, orient="horizontal")
-        pane.pack(fill="both", expand=True)
-        listf = ttk.Frame(pane)
-        detailf = ttk.Frame(pane, style="Card.TFrame", padding=8)
+        hpane = ttk.PanedWindow(upper, orient="horizontal")
+        hpane.pack(fill="both", expand=True)
+        listf = ttk.Frame(hpane)
+        detailf = ttk.Frame(hpane)
+        hpane.add(listf, weight=3)
+        hpane.add(detailf, weight=2)
 
         nb = ttk.Notebook(listf)
         nb.pack(fill="both", expand=True)
 
         def make_tree(parent, columns, widths):
             frame = ttk.Frame(parent)
-            tree = ttk.Treeview(frame, columns=columns, show="headings", height=12)
+            tree = ttk.Treeview(frame, columns=columns, show="headings", height=10)
             for col, w in zip(columns, widths):
                 tree.heading(col, text=col)
                 tree.column(col, width=w, anchor="w")
-            sb = ttk.Scrollbar(frame, orient="vertical", command=tree.yview)
-            tree.configure(yscrollcommand=sb.set)
+            sb2 = ttk.Scrollbar(frame, orient="vertical", command=tree.yview)
+            tree.configure(yscrollcommand=sb2.set)
             tree.pack(side="left", fill="both", expand=True)
-            sb.pack(side="right", fill="y")
+            sb2.pack(side="right", fill="y")
             return frame, tree
 
-        fcap, self.tree_cap = make_tree(nb, ["时间", "客户端", "方法", "主机", "路径/URL", "状态", "动作", "字节"],
-                                        [70, 130, 55, 130, 210, 55, 60, 65])
-        fdec, self.tree_dec = make_tree(nb, ["流", "客户端", "服务端", "密码套件", "状态", "明文字节", "错误"],
+        fcap, self.tree_cap = make_tree(nb, ["时间", "客户端", "方法", "主机", "路径/URL",
+                                             "状态", "动作", "字节"],
+                                        [70, 130, 55, 135, 210, 55, 62, 70])
+        fdec, self.tree_dec = make_tree(nb, ["流", "客户端", "服务端", "密码套件",
+                                             "状态", "明文字节", "错误"],
                                         [45, 130, 130, 150, 70, 80, 60])
         fdns, self.tree_dns = make_tree(nb, ["时间", "客户端", "查询域名", "类型", "应答"],
                                         [95, 130, 220, 60, 130])
         fdom, self.tree_dom = make_tree(nb, ["域名", "次数", "类型", "应答", "最近时间"],
-                                        [230, 55, 55, 130, 130])
-        flog = ttk.Frame(nb)
+                                        [240, 55, 55, 130, 130])
         nb.add(fcap, text="抓包会话")
         nb.add(fdec, text="解密流水")
         nb.add(fdns, text="DNS 查询")
         nb.add(fdom, text="域名统计")
-        nb.add(flog, text="运行日志")
         self.tree_cap.bind("<<TreeviewSelect>>", self.on_cap_select)
         self.tree_dec.bind("<<TreeviewSelect>>", self.on_dec_select)
         self.tree_dom.bind("<<TreeviewSelect>>", self.on_dom_select)
@@ -382,46 +404,37 @@ class App(tk.Tk):
         self.dns_rows = {}
         self.dom_rows = {}
 
-        bar = ttk.Frame(flog)
-        bar.pack(fill="x", pady=(0, 6))
-        ttk.Button(bar, text="清空", command=self.clear_log).pack(side="right")
-        ttk.Button(bar, text="复制", command=self.copy_log).pack(side="right", padx=(0, 4))
-        self.log = tk.Text(flog, bg="#F8FAFC", fg=C_INK, insertbackground=C_INK,
-                           font=("Menlo", 11) if not IS_WIN else ("Consolas", 10),
-                           wrap="none", relief="flat", padx=8, pady=8)
-        self.log.tag_config("INFO", foreground=C_INK)
-        self.log.tag_config("SYS", foreground=C_ACCENT)
-        self.log.tag_config("WARN", foreground=C_WARN)
-        self.log.tag_config("ERROR", foreground=C_ERR)
-        sb = ttk.Scrollbar(flog, command=self.log.yview)
-        self.log.configure(yscrollcommand=sb.set)
+        dnb = ttk.Notebook(detailf)
+        dnb.pack(fill="both", expand=True)
+        freq = ttk.Frame(dnb, padding=4)
+        frsp = ttk.Frame(dnb, padding=4)
+        fdnsd = ttk.Frame(dnb, padding=4)
+        dnb.add(freq, text="请求")
+        dnb.add(frsp, text="响应 / 返回内容")
+        dnb.add(fdnsd, text="DNS / 统计明细")
+        self.detail_req = self._make_text(freq)
+        self.detail = self._make_text(frsp)
+        self.detail_dns = self._make_text(fdnsd)
+
+        logbar = ttk.Frame(lower)
+        logbar.pack(fill="x")
+        ttk.Label(logbar, text="日志：", style="Muted.TLabel").pack(side="left")
+
+        logbox = ttk.Frame(lower)
+        logbox.pack(fill="both", expand=True)
+        self.log = tk.Text(logbox, bg="#0F172A", fg="#E2E8F0", insertbackground="#E2E8F0",
+                           font=("Menlo", 10) if not IS_WIN else ("Consolas", 9),
+                           wrap="none", relief="flat", padx=8, pady=6)
+        self.log.tag_config("INFO", foreground="#E2E8F0")
+        self.log.tag_config("SYS", foreground="#7DD3FC")
+        self.log.tag_config("WARN", foreground="#FCD34D")
+        self.log.tag_config("ERROR", foreground="#FCA5A5")
+        lsb = ttk.Scrollbar(logbox, command=self.log.yview)
+        self.log.configure(yscrollcommand=lsb.set)
         self.log.pack(side="left", fill="both", expand=True)
-        sb.pack(side="right", fill="y")
+        lsb.pack(side="right", fill="y")
 
-        ttk.Label(detailf, text="请求 / 响应详情（点击上方任意行）",
-                  style="Head.TLabel").pack(anchor="w", pady=(0, 6))
-        self.detail = tk.Text(detailf, bg="#F8FAFC", fg=C_INK, insertbackground=C_INK,
-                              font=("Menlo", 11) if not IS_WIN else ("Consolas", 10),
-                              wrap="none", relief="flat", padx=8, pady=8)
-        dsb = ttk.Scrollbar(detailf, command=self.detail.yview)
-        self.detail.configure(yscrollcommand=dsb.set)
-        self.detail.pack(side="left", fill="both", expand=True)
-        dsb.pack(side="right", fill="y")
-
-        pane.add(listf, weight=3)
-        pane.add(detailf, weight=2)
-
-        # 底部工具栏与状态栏
-        tools = ttk.Frame(self, padding=(12, 0, 12, 4))
-        tools.pack(fill="x")
-        ttk.Button(tools, text="刷新列表", command=self.refresh_all).pack(side="left")
-        ttk.Button(tools, text="导出会话", command=self.export_sessions).pack(side="left", padx=(5, 0))
-        ttk.Button(tools, text="打开 pki", command=lambda: self.open_path(
-            os.path.join(BASE, "pki"))).pack(side="left", padx=(5, 0))
-        self.lbl_counts = ttk.Label(tools, text="会话 0  |  TLS 流 0  |  解密 0")
-        self.lbl_counts.pack(side="right")
-
-        self.write_log("[SYS] 抓包控制台就绪", "SYS")
+        self.write_log("[SYS] 万能 DNS / 代理控制台就绪", "SYS")
         self.refresh_all()
         self.protocol("WM_DELETE_WINDOW", self.on_close)
 
@@ -431,9 +444,9 @@ class App(tk.Tk):
         n_dec = self.refresh_decrypt()
         n_q, n_dom = self.refresh_dns()
         self.lbl_counts.configure(
-            text="抓包 %d  |  TLS 流 %d  |  解密 %d  |  DNS %d  |  域名 %d" % (
-                n_cap, n_dec, sum(1 for r in self.dec_rows.values()
-                                  if r.get("status") == "ok"), n_q, n_dom))
+            text="查询 %d  |  唯一域名 %d  |  会话 %d  |  TLS 流 %d  |  解密 %d" % (
+                n_q, n_dom, n_cap, n_dec, sum(1 for r in self.dec_rows.values()
+                                              if r.get("status") == "ok")))
         self.update_proxy_addr()
 
     def refresh_capture(self):
@@ -487,30 +500,42 @@ class App(tk.Tk):
         if not sel:
             return
         r = self.cap_rows.get(sel[0], {})
-        self.detail.delete("1.0", "end")
-        lines = ["#%s  %s  %s" % (r.get("seq"), r.get("ts"), r.get("peer")),
-                 "%s %s %s" % (r.get("method"), r.get("path"), r.get("host")),
-                 "动作: %s   规则: %s" % (r.get("action"), r.get("rule")),
-                 "状态: %s   请求 %s B / 响应 %s B" % (
-                     r.get("status"), r.get("request_bytes"), r.get("response_bytes")),
-                 "上游原始: %s B" % r.get("upstream_raw_len"), ""]
         files = r.get("files") or {}
-        for label in ("request", "response"):
+
+        def dump(label, limit=8000):
             p = files.get(label)
-            if p and os.path.exists(p):
-                data = open(p, "rb").read()
-                text = data.decode("utf-8", errors="replace")
-                if len(text) > 8000:
-                    text = text[:8000] + "\n... [已截断，共 %d 字节]" % len(data)
-                lines.append("---- %s (%s B) ----" % (label, len(data)))
-                lines.append(text)
-        self.detail.insert("1.0", "\n".join(lines))
+            if not (p and os.path.exists(p)):
+                return "（无 %s 数据）" % label
+            data = open(p, "rb").read()
+            text = data.decode("utf-8", errors="replace")
+            if len(text) > limit:
+                text = text[:limit] + "\n... [已截断，共 %d 字节]" % len(data)
+            return "---- %s (%d B) ----\n%s" % (label, len(data), text)
+
+        self.detail_req.delete("1.0", "end")
+        self.detail_req.insert("1.0", "\n".join([
+            "#%s  %s  %s" % (r.get("seq"), r.get("ts"), r.get("peer")),
+            "%s %s  HTTP/%s" % (r.get("method"), r.get("path"), "1.1"),
+            "Host: %s" % r.get("host"),
+            "动作: %s   规则: %s" % (r.get("action"), r.get("rule")), "",
+            dump("request")]))
+
+        self.detail.delete("1.0", "end")
+        self.detail.insert("1.0", "\n".join([
+            "#%s  %s" % (r.get("seq"), r.get("ts")),
+            "状态: %s   动作: %s   规则: %s" % (
+                r.get("status"), r.get("action"), r.get("rule")),
+            "请求 %s B / 响应 %s B   上游原始: %s B" % (
+                r.get("request_bytes"), r.get("response_bytes"), r.get("upstream_raw_len")),
+            "", dump("response")]))
 
     def on_dec_select(self, event=None):
         sel = self.tree_dec.selection()
         if not sel:
             return
         r = self.dec_rows.get(sel[0], {})
+        self.detail_req.delete("1.0", "end")
+        self.detail_req.insert("1.0", "解密流水：握手参数与密钥材料见右侧「响应 / 返回内容」。")
         self.detail.delete("1.0", "end")
         flow = os.path.join(self.var_dec_out.get().strip(),
                             "flow-%03d" % r.get("flow", 0))
@@ -564,6 +589,13 @@ class App(tk.Tk):
         messagebox.showinfo("完成", "已导出 %d 条会话：%s" % (n, p))
 
     # ---------------------------------------------------------------- 万能服务
+    def cert_mode_value(self):
+        """下拉里的中文标签映射到 universal.py 的 --cert-mode。"""
+        m = {"自动签发（推荐）": "auto", "指定证书": "fixed",
+             "16 张弱证书链": "fixed", "不解密（纯隧道）": "none"}
+        v = self.var_cert_mode.get().strip()
+        return m.get(v, v if v in ("auto", "fixed", "none") else "auto")
+
     def weak_cert_names(self):
         """16 张交叉签名弱中间证书（8 把私钥）。"""
         d = os.path.join(BASE, "certs", "inter")
@@ -608,7 +640,7 @@ class App(tk.Tk):
                 "--proxy-bind", self.var_proxy_bind.get().strip(),
                 "--proxy-ports", self.var_proxy_ports.get().strip(),
                 "--upstream-dns", self.var_upstream_dns.get().strip(),
-                "--cert-mode", self.var_cert_mode.get(),
+                "--cert-mode", self.cert_mode_value(),
                 "--cert-file", self.var_cert_file.get().strip(),
                 "--key-file", self.var_key_file.get().strip(),
                 "--replace-rules", self.var_replace_rules.get().strip(),
@@ -622,7 +654,7 @@ class App(tk.Tk):
         cmd = _script(UNIVERSAL) + argv
         self.write_log("[SYS] 启动：%s" % " ".join(cmd), "SYS")
         if self._spawn(cmd, "universal"):
-            self.btn_universal.configure(text="停止万能 DNS/代理")
+            self.btn_universal.configure(text="■ 停止 DNS / 代理")
             self.lbl_uni_state.configure(text="代理 运行中", bg="#DCFCE7", fg="#166534")
             self.update_proxy_addr()
 
@@ -640,10 +672,21 @@ class App(tk.Tk):
         cmd = _script(SIGN_SCRIPT)
         self.write_log("[SYS] 用弱证书链 %s 签发叶子证书 ..." % slug, "SYS")
         if self._spawn(cmd, "sign", env):
-            self.var_cert_mode.set("fixed")
+            self.var_cert_mode.set("指定证书")
             self.var_cert_file.set(os.path.join(BASE, "pki", "chain.pem"))
             self.var_key_file.set(os.path.join(BASE, "pki", "leaf.key.pem"))
             self.write_log("[SYS] 生成后请在证书模式选 fixed，并重启代理生效。", "SYS")
+
+    def show_about(self):
+        messagebox.showinfo(
+            "关于",
+            "万能 DNS + 万能代理    版本 1.0.0\n\n"
+            "图形界面：capture_gui\n"
+            "同一窗口内完成：万能 DNS 解析、HTTP/HTTPS 透明代理、\n"
+            "自动签发 / 指定证书 / 16 张弱证书链 / 纯隧道、\n"
+            "证书降级（TLS1.0/1.1）、链接替换、会话与域名统计、\n"
+            "TLS 明文抓包与 pcap 离线解密。\n\n"
+            "作者 90apt.com")
 
     def show_root_cert(self):
         p = os.path.join(self.var_uni_out.get().strip(), "wannengdns-ca.crt")
@@ -753,7 +796,7 @@ class App(tk.Tk):
         if not sel:
             return
         r = self.dom_rows.get(sel[0], {})
-        self.detail.delete("1.0", "end")
+        self.detail_dns.delete("1.0", "end")
         lines = ["域名：%s" % r.get("domain"),
                  "查询次数：%s   类型：%s" % (r.get("count"), r.get("type")),
                  "客户端数：%s   最近应答：%s" % (len(r.get("clients", ())), r.get("answer")),
@@ -762,7 +805,7 @@ class App(tk.Tk):
             lines.append("%s  %s  %s" % (
                 time.strftime("%H:%M:%S", time.localtime(x.get("ts", 0))),
                 x.get("client", ""), x.get("answer", "")))
-        self.detail.insert("1.0", "\n".join(lines))
+        self.detail_dns.insert("1.0", "\n".join(lines))
 
     # ---------------------------------------------------------------- 文件选择
     def browse_rules(self):
@@ -822,12 +865,12 @@ class App(tk.Tk):
                 item = self.q.get_nowait()
                 if isinstance(item, tuple) and item[0] == "__exit__":
                     if self.proc_kind == "capture":
-                        self.btn_capture.configure(text="启动抓包")
+                        self.btn_capture.configure(text="▶ 抓包")
                         self.lbl_state.configure(text="抓包 已停止", bg="#FEE2E2", fg=C_ERR)
                     elif self.proc_kind == "decrypt":
                         self.lbl_dec_state.configure(text="解密 空闲", bg="#FEE2E2", fg=C_ERR)
                     elif self.proc_kind == "universal":
-                        self.btn_universal.configure(text="启动万能 DNS/代理")
+                        self.btn_universal.configure(text="▶ 启动 DNS / 代理")
                         self.lbl_uni_state.configure(text="代理 已停止", bg="#FEE2E2", fg=C_ERR)
                     self.write_log("[SYS] 子进程退出，返回码 %s" % item[1], "SYS")
                     self.proc = None
@@ -886,7 +929,7 @@ class App(tk.Tk):
                                   "--port", self.var_port.get().strip()]
         self.write_log("[SYS] 启动：%s" % " ".join(cmd), "SYS")
         if self._spawn(cmd, "capture", env):
-            self.btn_capture.configure(text="停止抓包")
+            self.btn_capture.configure(text="■ 停止抓包")
             self.lbl_state.configure(text="抓包 运行中", bg="#DCFCE7", fg="#166534")
 
     def run_decrypt(self):
