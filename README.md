@@ -52,7 +52,9 @@ python3 tools/capture_gui.py
 # Windows: 双击 run_capture_gui.bat，或打包后的 MG4-Capture-GUI.exe
 ```
 
-界面分两块：① 主动抓包（填输出目录 / 网关 / 端口 / 规则，一键启停，可打开输出目录）；② 离线解密（选 pcap 和私钥，一键导出）。右侧日志实时显示子进程输出，可复制或清空。GUI 只是外壳，调用的仍是上面两个脚本。
+界面布局与参考版 WanNengDns 一致：顶部双配置区，下方会话列表 + 请求响应详情分栏（抓包会话 / 解密流水 / 运行日志三个标签页），底部状态栏显示会话数与运行状态。GUI 只是外壳，调用的仍是上面两个脚本。
+
+GitHub Actions 的 `MG4-Capture-GUI-Single` 产物是**单文件 exe**：内置 `capture_proxy` / `pcap_decrypt` / `proxy_server` 模块和默认 `pki`、`store_rules.json`，首次启动会把这些资源释放到 exe 同目录，不依赖同目录的其他 exe。
 
 ---
 

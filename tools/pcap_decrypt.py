@@ -542,8 +542,10 @@ def process_flow(flow_id, client_key, server_key, c2s, s2c, key, out_root):
 def main():
     ap = argparse.ArgumentParser(description="用 RSA 私钥离线解密 pcap 中的 TLS")
     ap.add_argument("--pcap", required=True)
-    ap.add_argument("--key", default=os.path.join(
-        os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "pki", "leaf.key.pem"))
+    _base = (os.path.dirname(os.path.abspath(sys.executable))
+             if getattr(sys, "frozen", False)
+             else os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    ap.add_argument("--key", default=os.path.join(_base, "pki", "leaf.key.pem"))
     ap.add_argument("--out", default="decrypted")
     args = ap.parse_args()
 

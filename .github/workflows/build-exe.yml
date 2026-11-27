@@ -36,7 +36,7 @@ jobs:
           pyinstaller --noconfirm --clean --onefile --console --name "selftest" selftest.py
           pyinstaller --noconfirm --clean --onefile --console --name "sign_leaf" certs/sign_leaf.py
           pyinstaller --noconfirm --clean --onefile --windowed --name "MG4-Capture-GUI" tools/capture_gui.py
-          pyinstaller --noconfirm --clean --onefile --console --name "capture_proxy" tools/capture_proxy.py
+          pyinstaller --noconfirm --clean --onefile --console --name "capture_proxy" --paths . --hidden-import proxy_server tools/capture_proxy.py
           pyinstaller --noconfirm --clean --onefile --console --name "pcap_decrypt" tools/pcap_decrypt.py
           pyinstaller --noconfirm --clean --onefile --console --name "universal" tools/universal.py
 

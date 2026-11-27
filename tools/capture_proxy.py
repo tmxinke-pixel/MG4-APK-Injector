@@ -26,7 +26,9 @@ import sys
 import threading
 import time
 
-BASE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+BASE = (os.path.dirname(os.path.abspath(sys.executable))
+        if getattr(sys, "frozen", False)
+        else os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, BASE)
 
 import proxy_server as ps  # noqa: E402
